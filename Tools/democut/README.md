@@ -12,4 +12,11 @@ Scripts that turn one exported scan (Settings → record dataset → export) plu
 2. `slider.py dump eval.txt frames/ 2.5` → wipe slider (camera left, 3DGS right), then `ffmpeg -framerate 30 -i frames/s%04d.jpg slider.mp4`.
 3. `cmp.py dump eval.txt frames/` → side-by-side frames with per-view PSNR / SSIM.
 4. `traj.py <export dir> trajectory.png` → top-down Gaussians + ARKit raw vs. refined poses (needs matplotlib).
-5. `panels.py` + `hero.sh` / `tech.sh` → 9:16 and 16:9 cuts (ffmpeg; source times are for the Dec 2026 dorm recording, adjust per take; scratch paths under /tmp).
+5. Launch cut, keynote style:
+   ```sh
+   python3 Tools/democut/music.py music.wav                  # 120 BPM synth bed, drop at 8 s, end hit at 46 s
+   python3 Tools/democut/compose.py 16x9 recording.mp4 slider.mp4 music.wav launch-16x9.mp4
+   python3 Tools/democut/compose.py 9x16 recording.mp4 slider.mp4 music.wav launch-9x16.mp4
+   ```
+   Every clip plays at 1x; cuts sit on the beat grid (beat 0.5 s, bar 2 s). The timeline `T` at the top of
+   `compose.py` holds the source times for the Dec 2026 dorm recording: change them for a new take.

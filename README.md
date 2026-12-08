@@ -4,7 +4,7 @@
 
 iOS 17+ · iPhone / iPad Pro with LiDAR · Swift + Metal · no third-party dependencies
 
-[Demo video (9:16)](media/afterfield-demo-9x16.mp4) · [Technical walkthrough (16:9)](media/afterfield-tech-16x9.mp4) · [中文说明](README.zh-CN.md) · [Docs](docs/)
+[Launch video (16:9)](media/afterfield-keynote-16x9.mp4) · [Launch video (9:16)](media/afterfield-keynote-9x16.mp4) · [中文说明](README.zh-CN.md) · [Docs](docs/)
 
 <p align="center">
   <img src="media/camera-vs-3dgs.gif" width="320" alt="Wipe slider: iPhone camera on the left, Afterfield 3DGS render on the right, same pose">
