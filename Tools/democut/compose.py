@@ -10,22 +10,24 @@ B = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'; RG = '/usr/share/fon
 LIME = (198, 255, 61)
 # ---- timeline: (start, end, kind, source, src_start, kicker, title, sub) ----
 T = [
- (0, 4, 'clip', SRC, 70.0, 'AFTERFIELD', 'This is not a video.', 'It is a 3D Gaussian map, built live on iPhone.'),
- (4, 8, 'type', None, 0, '', '', ''),
- (8, 16, 'clip', SRC, 2.0, 'LIVE · REAL TIME · 1x', 'The map grows', 'while you scan.'),
- (16, 20, 'clip', SRC, 36.0, 'PORTAL', 'Hold to see', 'the Gaussians underneath.'),
- (20, 28, 'clip', SRC, 40.0, 'RIFT', 'Or open a door', 'into another world.'),
- (28, 36, 'slider', SLIDER, 2.0, 'SAME POSE', 'Camera vs. 3DGS', 'Left: iPhone. Right: the map.'),
- (36, 40, 'clip', SRC, 62.0, 'ORBIT', 'Step inside', 'the room you just scanned.'),
- (40, 42, 'clip', SRC, 100.0, 'EXPLORE', 'Walk.', ''),
- (42, 44, 'clip', SRC, 116.5, 'EFFECTS', 'Wave.', ''),
- (44, 46, 'clip', SRC, 122.5, 'EFFECTS', 'Fold.', ''),
- (46, 48, 'clip', SRC, 128.3, 'EFFECTS', 'Twist.', ''),
- (48, 50, 'clip', SRC, 134.0, 'PLAY', 'Drive.', ''),
- (50, 54, 'stats', None, 0, '', '', ''),
- (54, 58, 'end', None, 0, '', '', ''),
+ (0, 4.8, 'type', None, 0, '', '', ''),
+ (4.8, 6.6, 'clip', SRC, 0.4, 'REAL TIME · 1x · NO CUTS', 'Press scan.', ''),
+ (6.6, 13.2, 'clip', SRC, 2.2, 'REAL TIME · 1x · NO CUTS', 'The map grows live.', 'Every frame, trained on the phone.'),
+ (13.2, 15.6, 'clip', SRC, 33.6, 'REAL TIME · 1x', 'Still scanning.', 'No upload. No waiting.'),
+ (15.6, 20.4, 'clip', SRC, 36.0, 'PORTAL · REAL TIME', 'Hold to see', 'the Gaussians underneath.'),
+ (20.4, 27.6, 'clip', SRC, 40.8, 'RIFT · REAL TIME', 'Or open a door', 'into another world.'),
+ (27.6, 32.4, 'clip', SRC, 58.4, 'DONE', 'Finish scan.', 'The map is ready the moment you stop.'),
+ (32.4, 42.0, 'clip', SRC, 68.6, 'ORBIT', 'Step inside.', 'The whole desk, as 188,866 Gaussians.'),
+ (42.0, 51.6, 'slider', SLIDER, 2.0, 'SAME POSE', 'Camera vs. 3DGS', 'Left: iPhone. Right: the map.'),
+ (51.6, 54.0, 'clip', SRC, 100.0, 'EXPLORE', 'Walk.', ''),
+ (54.0, 56.4, 'clip', SRC, 116.4, 'EFFECTS', 'Wave.', ''),
+ (56.4, 58.8, 'clip', SRC, 122.2, 'EFFECTS', 'Fold.', ''),
+ (58.8, 61.2, 'clip', SRC, 128.0, 'EFFECTS', 'Twist.', ''),
+ (61.2, 70.8, 'clip', SRC, 133.0, 'PLAY', 'Drive.', 'A toy car on your real desk.'),
+ (70.8, 75.6, 'stats', None, 0, '', '', ''),
+ (75.6, 80.4, 'end', None, 0, '', '', ''),
 ]
-DUR = 58
+DUR = 81
 def font(f, s): return ImageFont.truetype(f, s)
 def decode(path, start, dur, w, h):
     cmd = ['ffmpeg', '-loglevel', 'error', '-ss', str(start), '-t', str(dur + 0.2), '-i', path, '-an',
@@ -88,23 +90,23 @@ def captions(canvas, seg, tl):
 def card_type(canvas, tl):
     d = ImageDraw.Draw(canvas); words = ['Scan.', 'Train.', 'Render.']
     f = font(B, 120 if LAYOUT == '16x9' else 130)
-    beat = int(tl / 1.0)
+    beat = int(tl / 1.2)
     if beat < 3:
-        text_in(d, canvas, (W // 2, H // 2 - 70), words[beat], f, (245, 245, 247), tl - beat, 0, 'ma')
+        text_in(d, canvas, (W // 2, H // 2 - 70), words[beat], f, (245, 245, 247), tl - beat * 1.2, 0, 'ma')
     else:
-        text_in(d, canvas, (W // 2, H // 2 - 110), 'All on iPhone.', f, (245, 245, 247), tl - 3, 0, 'ma')
-        text_in(d, canvas, (W // 2, H // 2 + 60), 'Real-time 3D Gaussian Splatting SLAM', font(RG, 44), LIME, tl - 3, 0.2, 'ma')
+        text_in(d, canvas, (W // 2, H // 2 - 110), 'All on iPhone.', f, (245, 245, 247), tl - 3.6, 0, 'ma')
+        text_in(d, canvas, (W // 2, H // 2 + 60), 'Real-time 3D Gaussian Splatting SLAM', font(RG, 44), LIME, tl - 3.6, 0.2, 'ma')
 def card_stats(canvas, tl):
     d = ImageDraw.Draw(canvas)
     items = [('58 s', 'one handheld scan'), ('188,866', 'Gaussians'), ('23.2 dB', 'PSNR vs. camera'), ('0', 'servers')]
     if LAYOUT == '16x9':
         for i, (big, small) in enumerate(items):
-            cx = int(W * (0.14 + 0.24 * i)); text_in(d, canvas, (cx, H // 2 - 80), big, font(B, 88), (245, 245, 247), tl, i * 0.5, 'ma')
-            text_in(d, canvas, (cx, H // 2 + 40), small, font(RG, 34), (160, 162, 168), tl, i * 0.5 + 0.1, 'ma')
+            cx = int(W * (0.14 + 0.24 * i)); text_in(d, canvas, (cx, H // 2 - 80), big, font(B, 88), (245, 245, 247), tl, i * 1.2, 'ma')
+            text_in(d, canvas, (cx, H // 2 + 40), small, font(RG, 34), (160, 162, 168), tl, i * 1.2 + 0.1, 'ma')
     else:
         for i, (big, small) in enumerate(items):
-            cy = 470 + i * 300; text_in(d, canvas, (W // 2, cy), big, font(B, 110), (245, 245, 247), tl, i * 0.5, 'ma')
-            text_in(d, canvas, (W // 2, cy + 130), small, font(RG, 40), (160, 162, 168), tl, i * 0.5 + 0.1, 'ma')
+            cy = 470 + i * 300; text_in(d, canvas, (W // 2, cy), big, font(B, 110), (245, 245, 247), tl, i * 1.2, 'ma')
+            text_in(d, canvas, (W // 2, cy + 130), small, font(RG, 40), (160, 162, 168), tl, i * 1.2 + 0.1, 'ma')
 def card_end(canvas, tl):
     d = ImageDraw.Draw(canvas)
     text_in(d, canvas, (W // 2, H // 2 - 120), 'AFTERFIELD', font(B, 130), LIME, tl, 0, 'ma')
@@ -120,7 +122,7 @@ enc = subprocess.Popen(['ffmpeg', '-y', '-loglevel', 'error', '-f', 'rawvideo', 
                         '-i', MUSIC, '-map', '0:v', '-map', '1:a', '-c:v', 'libx264', '-preset', 'medium', '-crf', '18', '-pix_fmt', 'yuv420p',
                         '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', OUT], stdin=subprocess.PIPE)
 prev = None
-for fi in range(DUR * FPS):
+for fi in range(int(DUR * FPS)):
     t = fi / FPS
     idx = max(i for i, sg in enumerate(T) if sg[0] <= t + 1e-6)
     seg = T[idx]; tl = t - seg[0]; kind = seg[2]
@@ -137,6 +139,19 @@ for fi in range(DUR * FPS):
         j = idx
         while j > 0 and T[j - 1][6] == seg[6] and T[j - 1][2] in ('clip', 'slider'): j -= 1
         captions(canvas, seg, t - T[j][0])
+        if kind == 'clip' and seg[4] < 60.5:
+            el = seg[4] + tl - 1.7
+            if el >= 0:
+                d = ImageDraw.Draw(canvas); txt = f'LIVE  {int(el // 60):02d}:{el % 60:04.1f}'
+                F = font(B, 34)
+                if LAYOUT == '16x9': px, py, anc = 150, H // 2 + 120, 'la'
+                else: px, py, anc = W // 2, 372, 'ma'
+                bb = d.textbbox((px, py), txt, font=F, anchor=anc)
+                d.rounded_rectangle((bb[0] - 52, bb[1] - 12, bb[2] + 18, bb[3] + 12), 14, fill=(40, 12, 14))
+                on = (int(t * 2) % 2) == 0
+                cy = (bb[1] + bb[3]) // 2
+                d.ellipse((bb[0] - 38, cy - 10, bb[0] - 18, cy + 10), fill=(255, 59, 48) if on else (110, 30, 30))
+                d.text((px, py), txt, font=F, fill=(255, 235, 235), anchor=anc)
     elif kind == 'type': card_type(canvas, tl)
     elif kind == 'stats': card_stats(canvas, tl)
     elif kind == 'end': card_end(canvas, tl)

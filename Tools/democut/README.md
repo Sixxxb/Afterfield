@@ -14,9 +14,9 @@ Scripts that turn one exported scan (Settings → record dataset → export) plu
 4. `traj.py <export dir> trajectory.png` → top-down Gaussians + ARKit raw vs. refined poses (needs matplotlib).
 5. Launch cut, keynote style:
    ```sh
-   python3 Tools/democut/music.py music.wav                  # 120 BPM synth bed, drop at 8 s, end hit at 54 s
+   python3 Tools/democut/music.py music.wav                  # 100 BPM synth bed, drop on the Start-scan press (6.0 s), end hit at 75.6 s
    python3 Tools/democut/compose.py 16x9 recording.mp4 slider.mp4 music.wav launch-16x9.mp4
    python3 Tools/democut/compose.py 9x16 recording.mp4 slider.mp4 music.wav launch-9x16.mp4
    ```
-   Every clip plays at 1x; cuts sit on the beat grid (beat 0.5 s, bar 2 s). The timeline `T` at the top of
+   Every clip plays at 1x; cuts sit on the bar grid (beat 0.6 s, bars at 1.2 + 2.4k s); shots run in recording order and scan shots carry a live timer. The timeline `T` at the top of
    `compose.py` holds the source times for the Dec 2026 dorm recording: change them for a new take.
