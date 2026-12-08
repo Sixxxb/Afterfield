@@ -3,6 +3,7 @@ usage: compose.py <16x9|9x16> <src.mp4> <slider.mp4> <music.wav> <out.mp4>"""
 import sys, subprocess, numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 LAYOUT, SRC, SLIDER, MUSIC, OUT = sys.argv[1:6]
+ICON_PATH = sys.argv[6] if len(sys.argv) > 6 else 'SplatSLAM/Assets.xcassets/AppIcon.appiconset/Afterfield.png'
 FPS = 30
 W, H = (1920, 1080) if LAYOUT == '16x9' else (1080, 1920)
 PH = 980 if LAYOUT == '16x9' else 1380                 # phone screen height on canvas
@@ -10,24 +11,26 @@ B = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'; RG = '/usr/share/fon
 LIME = (198, 255, 61)
 # ---- timeline: (start, end, kind, source, src_start, kicker, title, sub) ----
 T = [
- (0, 4.8, 'type', None, 0, '', '', ''),
- (4.8, 6.6, 'clip', SRC, 0.4, 'REAL TIME · 1x · NO CUTS', 'Press scan.', ''),
- (6.6, 13.2, 'clip', SRC, 2.2, 'REAL TIME · 1x · NO CUTS', 'The map grows live.', 'Every frame, trained on the phone.'),
- (13.2, 15.6, 'clip', SRC, 33.6, 'REAL TIME · 1x', 'Still scanning.', 'No upload. No waiting.'),
- (15.6, 20.4, 'clip', SRC, 36.0, 'PORTAL · REAL TIME', 'Hold to see', 'the Gaussians underneath.'),
- (20.4, 27.6, 'clip', SRC, 40.8, 'RIFT · REAL TIME', 'Or open a door', 'into another world.'),
- (27.6, 32.4, 'clip', SRC, 58.4, 'DONE', 'Finish scan.', 'The map is ready the moment you stop.'),
- (32.4, 42.0, 'clip', SRC, 68.6, 'ORBIT', 'Step inside.', 'The whole desk, as 188,866 Gaussians.'),
- (42.0, 51.6, 'slider', SLIDER, 2.0, 'SAME POSE', 'Camera vs. 3DGS', 'Left: iPhone. Right: the map.'),
- (51.6, 54.0, 'clip', SRC, 100.0, 'EXPLORE', 'Walk.', ''),
- (54.0, 56.4, 'clip', SRC, 116.4, 'EFFECTS', 'Wave.', ''),
- (56.4, 58.8, 'clip', SRC, 122.2, 'EFFECTS', 'Fold.', ''),
- (58.8, 61.2, 'clip', SRC, 128.0, 'EFFECTS', 'Twist.', ''),
- (61.2, 70.8, 'clip', SRC, 133.0, 'PLAY', 'Drive.', 'A toy car on your real desk.'),
- (70.8, 75.6, 'stats', None, 0, '', '', ''),
- (75.6, 80.4, 'end', None, 0, '', '', ''),
+ (0, 1.8, 'clip', SRC, 0.0, '', '#LOGO', ''),
+ (1.8, 2.4, 'clip', SRC, 1.8, '', '#Scan.', ''),
+ (2.4, 3.0, 'clip', SRC, 2.4, '', '#Train.', ''),
+ (3.0, 3.6, 'clip', SRC, 3.0, '', '#Render.', ''),
+ (3.6, 10.8, 'clip', SRC, 3.6, 'REAL TIME · 1x · NO CUTS', 'The map grows live.', 'Every frame, trained on the phone.'),
+ (10.8, 13.2, 'clip', SRC, 33.6, 'REAL TIME · 1x', 'Still scanning.', 'No upload. No waiting.'),
+ (13.2, 18.0, 'clip', SRC, 36.0, 'PORTAL · REAL TIME', 'Hold to see', 'the Gaussians underneath.'),
+ (18.0, 25.2, 'clip', SRC, 40.8, 'RIFT · REAL TIME', 'Or open a door', 'into another world.'),
+ (25.2, 30.0, 'clip', SRC, 58.4, 'DONE', 'Finish scan.', 'The map is ready the moment you stop.'),
+ (30.0, 39.6, 'clip', SRC, 68.6, 'ORBIT', 'Step inside.', 'The whole desk, as 188,866 Gaussians.'),
+ (39.6, 49.2, 'slider', SLIDER, 2.0, 'SAME POSE', 'Camera vs. 3DGS', 'Left: iPhone. Right: the map.'),
+ (49.2, 51.6, 'clip', SRC, 100.0, 'EXPLORE', 'Walk.', ''),
+ (51.6, 54.0, 'clip', SRC, 116.4, 'EFFECTS', 'Wave.', ''),
+ (54.0, 56.4, 'clip', SRC, 122.2, 'EFFECTS', 'Fold.', ''),
+ (56.4, 58.8, 'clip', SRC, 128.0, 'EFFECTS', 'Twist.', ''),
+ (58.8, 68.4, 'clip', SRC, 133.0, 'PLAY', 'Drive.', 'A toy car on your real desk.'),
+ (68.4, 73.2, 'stats', None, 0, '', '', ''),
+ (73.2, 78.0, 'end', None, 0, '', '', ''),
 ]
-DUR = 81
+DUR = 78.6
 def font(f, s): return ImageFont.truetype(f, s)
 def decode(path, start, dur, w, h):
     cmd = ['ffmpeg', '-loglevel', 'error', '-ss', str(start), '-t', str(dur + 0.2), '-i', path, '-an',
@@ -71,10 +74,36 @@ def text_in(d, canvas, xy, s, f, fill, t_local, delay=0.0, anchor='la'):
     x, y = xy; y += int((1 - u) * 24)
     col = tuple(int(c * u + 12 * (1 - u)) for c in fill)
     d.text((x, y), s, font=f, fill=col, anchor=anchor)
+ICON = Image.open(ICON_PATH).convert('RGB')
 def captions(canvas, seg, tl):
     _, _, _, _, _, kick, title, sub = seg
     if not title: return
     d = ImageDraw.Draw(canvas)
+    if title == '#LOGO':
+        sz = 150 if LAYOUT == '16x9' else 130
+        ic = ICON.resize((sz, sz), Image.LANCZOS); m = rounded_mask(sz, sz, int(sz * 0.22))
+        u = ease(tl / 0.25)
+        if LAYOUT == '16x9':
+            canvas.paste(ic, (150, H // 2 - 200 + int((1 - u) * 20)), m)
+            text_in(d, canvas, (150, H // 2 - 20), 'AFTERFIELD', font(B, 92), LIME, tl, 0.05)
+            text_in(d, canvas, (150, H // 2 + 95), 'Real-time 3D Gaussian Splatting', font(RG, 40), (235, 235, 238), tl, 0.15)
+            text_in(d, canvas, (150, H // 2 + 150), 'SLAM on iPhone', font(RG, 40), (235, 235, 238), tl, 0.15)
+        else:
+            ws = d.textlength('AFTERFIELD', font=font(B, 84)); x0 = int((W - (sz + 30 + ws)) / 2)
+            canvas.paste(ic, (x0, 120 + int((1 - u) * 20)), m)
+            text_in(d, canvas, (x0 + sz + 30, 145), 'AFTERFIELD', font(B, 84), LIME, tl, 0.05)
+            text_in(d, canvas, (W // 2, 300), 'Real-time 3D Gaussian Splatting SLAM on iPhone', font(RG, 36), (235, 235, 238), tl, 0.15, 'ma')
+        return
+    if title.startswith('#'):
+        word = title[1:]; u = min(1, tl / 0.08)
+        fs = 120 if LAYOUT == '16x9' else 110
+        if LAYOUT == '16x9':
+            maxw = phone_geom(1206 / 2622)[0] - 210
+            while d.textlength(word, font=font(B, fs)) > maxw: fs -= 6
+            d.text((150, H // 2 - fs // 2), word, font=font(B, fs), fill=tuple(int(245 * u) for _ in range(3)))
+        else:
+            d.text((W // 2, 170), word, font=font(B, fs), fill=tuple(int(245 * u) for _ in range(3)), anchor='ma')
+        return
     if LAYOUT == '16x9':
         x = 150; y = H // 2 - 90
         text_in(d, canvas, (x, y - 50), kick, font(B, 26), LIME, tl)
@@ -139,7 +168,7 @@ for fi in range(int(DUR * FPS)):
         j = idx
         while j > 0 and T[j - 1][6] == seg[6] and T[j - 1][2] in ('clip', 'slider'): j -= 1
         captions(canvas, seg, t - T[j][0])
-        if kind == 'clip' and seg[4] < 60.5:
+        if kind == 'clip' and seg[4] < 60.5 and not seg[6].startswith('#'):
             el = seg[4] + tl - 1.7
             if el >= 0:
                 d = ImageDraw.Draw(canvas); txt = f'LIVE  {int(el // 60):02d}:{el % 60:04.1f}'
