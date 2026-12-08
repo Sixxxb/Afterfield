@@ -1,6 +1,6 @@
 """120 BPM synth bed for the keynote cut. Bars of 2 s. Drop at 8 s, stats at 42 s, final hit at 46 s, end 50 s."""
 import numpy as np, wave, sys
-SR = 48000; BPM = 120; BEAT = 60 / BPM; DUR = 50.0
+SR = 48000; BPM = 120; BEAT = 60 / BPM; DUR = 58.0
 N = int(SR * DUR); L = np.zeros(N); R = np.zeros(N)
 t_all = np.arange(N) / SR
 rng = np.random.default_rng(7)
@@ -39,7 +39,7 @@ for b in range(int(DUR / bar)):
     i = int(b * bar * SR); pad[i:i + n] += s[:N - i]
 fade_in = np.clip(t_all / 1.5, 0, 1); pad *= 0.4 * fade_in
 # sections
-drop, stats, hit, end = 8.0, 42.0, 46.0, 50.0
+drop, stats, hit, end = 8.0, 50.0, 54.0, 58.0
 duck = np.ones(N)
 for k in np.arange(0, end, BEAT):
     if drop <= k < hit:

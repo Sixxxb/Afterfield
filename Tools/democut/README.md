@@ -14,7 +14,7 @@ Scripts that turn one exported scan (Settings → record dataset → export) plu
 4. `traj.py <export dir> trajectory.png` → top-down Gaussians + ARKit raw vs. refined poses (needs matplotlib).
 5. Launch cut, keynote style:
    ```sh
-   python3 Tools/democut/music.py music.wav                  # 120 BPM synth bed, drop at 8 s, end hit at 46 s
+   python3 Tools/democut/music.py music.wav                  # 120 BPM synth bed, drop at 8 s, end hit at 54 s
    python3 Tools/democut/compose.py 16x9 recording.mp4 slider.mp4 music.wav launch-16x9.mp4
    python3 Tools/democut/compose.py 9x16 recording.mp4 slider.mp4 music.wav launch-9x16.mp4
    ```

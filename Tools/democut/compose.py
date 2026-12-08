@@ -10,25 +10,22 @@ B = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'; RG = '/usr/share/fon
 LIME = (198, 255, 61)
 # ---- timeline: (start, end, kind, source, src_start, kicker, title, sub) ----
 T = [
- (0, 4, 'clip', SRC, 40.0, '', '', ''),
+ (0, 4, 'clip', SRC, 70.0, 'AFTERFIELD', 'This is not a video.', 'It is a 3D Gaussian map, built live on iPhone.'),
  (4, 8, 'type', None, 0, '', '', ''),
- (8, 10, 'clip', SRC, 1.5, 'LIVE · REAL TIME · 1x', 'The map grows', 'while you scan.'),
- (10, 12, 'clip', SRC, 13.0, 'LIVE · REAL TIME · 1x', 'The map grows', 'while you scan.'),
- (12, 14, 'clip', SRC, 19.0, 'LIVE · REAL TIME · 1x', 'The map grows', 'while you scan.'),
- (14, 16, 'clip', SRC, 30.0, 'LIVE · REAL TIME · 1x', 'The map grows', 'while you scan.'),
- (16, 20, 'clip', SRC, 35.5, 'PORTAL', 'Hold to see', 'the Gaussians underneath.'),
- (20, 24, 'clip', SRC, 44.0, 'RIFT', 'Or open a door', 'into another world.'),
- (24, 28, 'slider', SLIDER, 2.0, 'SAME POSE', 'Camera vs. 3DGS', 'Left: iPhone. Right: the map.'),
- (28, 32, 'clip', SRC, 62.0, 'ORBIT', 'Step inside', 'the room you just scanned.'),
- (32, 34, 'clip', SRC, 100.0, 'EXPLORE', 'Walk.', ''),
- (34, 36, 'clip', SRC, 116.5, 'EFFECTS', 'Wave.', ''),
- (36, 38, 'clip', SRC, 122.5, 'EFFECTS', 'Fold.', ''),
- (38, 40, 'clip', SRC, 128.3, 'EFFECTS', 'Twist.', ''),
- (40, 42, 'clip', SRC, 134.0, 'PLAY', 'Drive.', ''),
- (42, 46, 'stats', None, 0, '', '', ''),
- (46, 50, 'end', None, 0, '', '', ''),
+ (8, 16, 'clip', SRC, 2.0, 'LIVE · REAL TIME · 1x', 'The map grows', 'while you scan.'),
+ (16, 20, 'clip', SRC, 36.0, 'PORTAL', 'Hold to see', 'the Gaussians underneath.'),
+ (20, 28, 'clip', SRC, 40.0, 'RIFT', 'Or open a door', 'into another world.'),
+ (28, 36, 'slider', SLIDER, 2.0, 'SAME POSE', 'Camera vs. 3DGS', 'Left: iPhone. Right: the map.'),
+ (36, 40, 'clip', SRC, 62.0, 'ORBIT', 'Step inside', 'the room you just scanned.'),
+ (40, 42, 'clip', SRC, 100.0, 'EXPLORE', 'Walk.', ''),
+ (42, 44, 'clip', SRC, 116.5, 'EFFECTS', 'Wave.', ''),
+ (44, 46, 'clip', SRC, 122.5, 'EFFECTS', 'Fold.', ''),
+ (46, 48, 'clip', SRC, 128.3, 'EFFECTS', 'Twist.', ''),
+ (48, 50, 'clip', SRC, 134.0, 'PLAY', 'Drive.', ''),
+ (50, 54, 'stats', None, 0, '', '', ''),
+ (54, 58, 'end', None, 0, '', '', ''),
 ]
-DUR = 50
+DUR = 58
 def font(f, s): return ImageFont.truetype(f, s)
 def decode(path, start, dur, w, h):
     cmd = ['ffmpeg', '-loglevel', 'error', '-ss', str(start), '-t', str(dur + 0.2), '-i', path, '-an',
@@ -145,8 +142,10 @@ for fi in range(DUR * FPS):
     elif kind == 'end': card_end(canvas, tl)
     arr = np.asarray(canvas)
     # 0.2 s dissolve at card <-> footage boundaries, hard cuts elsewhere
-    if prev is not None and idx > 0 and abs(tl) < 0.2 and (kind in ('type', 'stats', 'end') or T[idx - 1][2] in ('type', 'stats', 'end')):
-        a = tl / 0.2; arr = (arr * a + prev_seg_last * (1 - a)).astype(np.uint8)
+    pv = T[idx - 1] if idx > 0 else None
+    continuous = pv is not None and pv[2] == kind == 'clip' and abs(pv[4] + (pv[1] - pv[0]) - seg[4]) < 0.05
+    if prev is not None and idx > 0 and tl < 0.3 and not continuous:
+        a = tl / 0.3; arr = (arr * a + prev_seg_last * (1 - a)).astype(np.uint8)
     else:
         prev_seg_last = arr
     if t < 0.4: arr = (arr * (t / 0.4)).astype(np.uint8)
