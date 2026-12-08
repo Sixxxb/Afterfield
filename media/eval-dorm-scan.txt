@@ -1,0 +1,54 @@
+splatsim: /tmp/w2/out/dorm, 51 frames, camera 960x720, LiDAR 256x192, train 384x288, densify v3, cull 1, freeze 0, mask 0, 4 threads
+loaded 188866 Gaussians from /tmp/ds/SplatSLAM_20261209_004538/map.ply
+  train mapped   frame  0 sharp 0.00000 w 1.0: @384 PSNR 19.92 | @960 PSNR 19.81 SSIM 0.7321 kept 0.00
+  train mapped   frame  1 sharp 0.00000 w 1.0: @384 PSNR 21.14 | @960 PSNR 21.02 SSIM 0.7632 kept 0.13
+  train mapped   frame  2 sharp 0.00000 w 1.0: @384 PSNR 21.81 | @960 PSNR 21.54 SSIM 0.7851 kept 0.14
+  train mapped   frame  3 sharp 0.00000 w 1.0: @384 PSNR 22.64 | @960 PSNR 22.46 SSIM 0.8274 kept 0.17
+  train mapped   frame  4 sharp 0.00000 w 1.0: @384 PSNR 22.76 | @960 PSNR 22.67 SSIM 0.8543 kept 0.15
+  train mapped   frame  5 sharp 0.00000 w 1.0: @384 PSNR 23.67 | @960 PSNR 23.64 SSIM 0.8353 kept 0.17
+  train mapped   frame  6 sharp 0.00000 w 1.0: @384 PSNR 23.50 | @960 PSNR 23.59 SSIM 0.8461 kept 0.16
+  train mapped   frame  7 sharp 0.00000 w 1.0: @384 PSNR 23.86 | @960 PSNR 23.81 SSIM 0.8696 kept 0.13
+  train mapped   frame  8 sharp 0.00000 w 1.0: @384 PSNR 22.84 | @960 PSNR 22.68 SSIM 0.8918 kept 0.06
+  train mapped   frame  9 sharp 0.00000 w 1.0: @384 PSNR 21.50 | @960 PSNR 21.34 SSIM 0.8685 kept 0.02
+  train mapped   frame 10 sharp 0.00000 w 1.0: @384 PSNR 23.09 | @960 PSNR 22.92 SSIM 0.8858 kept 0.10
+  train mapped   frame 11 sharp 0.00000 w 1.0: @384 PSNR 25.00 | @960 PSNR 24.84 SSIM 0.8968 kept 0.13
+  train mapped   frame 12 sharp 0.00000 w 1.0: @384 PSNR 23.43 | @960 PSNR 23.29 SSIM 0.8778 kept 0.11
+  train mapped   frame 13 sharp 0.00000 w 1.0: @384 PSNR 22.89 | @960 PSNR 22.75 SSIM 0.8550 kept 0.10
+  train mapped   frame 14 sharp 0.00000 w 1.0: @384 PSNR 17.86 | @960 PSNR 17.72 SSIM 0.7845 kept 0.05
+  train mapped   frame 15 sharp 0.00000 w 1.0: @384 PSNR 19.97 | @960 PSNR 19.83 SSIM 0.7932 kept 0.03
+  train mapped   frame 17 sharp 0.00000 w 1.0: @384 PSNR 21.21 | @960 PSNR 21.14 SSIM 0.8032 kept 0.05
+  train mapped   frame 18 sharp 0.00000 w 1.0: @384 PSNR 22.46 | @960 PSNR 22.31 SSIM 0.8225 kept 0.09
+  train mapped   frame 19 sharp 0.00000 w 1.0: @384 PSNR 26.76 | @960 PSNR 26.36 SSIM 0.8550 kept 0.09
+  train mapped   frame 20 sharp 0.00000 w 1.0: @384 PSNR 27.44 | @960 PSNR 27.04 SSIM 0.8531 kept 0.09
+  train mapped   frame 21 sharp 0.00000 w 1.0: @384 PSNR 27.13 | @960 PSNR 26.66 SSIM 0.8490 kept 0.12
+  train mapped   frame 22 sharp 0.00000 w 1.0: @384 PSNR 21.92 | @960 PSNR 21.60 SSIM 0.8767 kept 0.14
+  train mapped   frame 23 sharp 0.00000 w 1.0: @384 PSNR 22.42 | @960 PSNR 22.06 SSIM 0.8838 kept 0.15
+  train mapped   frame 24 sharp 0.00000 w 1.0: @384 PSNR 26.22 | @960 PSNR 25.73 SSIM 0.8960 kept 0.17
+  train mapped   frame 25 sharp 0.00000 w 1.0: @384 PSNR 24.44 | @960 PSNR 24.34 SSIM 0.8859 kept 0.14
+  train mapped   frame 26 sharp 0.00000 w 1.0: @384 PSNR 22.78 | @960 PSNR 22.74 SSIM 0.8671 kept 0.08
+  train mapped   frame 27 sharp 0.00000 w 1.0: @384 PSNR 26.58 | @960 PSNR 26.63 SSIM 0.8947 kept 0.13
+  train mapped   frame 28 sharp 0.00000 w 1.0: @384 PSNR 26.32 | @960 PSNR 26.00 SSIM 0.8106 kept 0.05
+  train mapped   frame 29 sharp 0.00000 w 1.0: @384 PSNR 28.04 | @960 PSNR 27.56 SSIM 0.8046 kept 0.09
+  train mapped   frame 30 sharp 0.00000 w 1.0: @384 PSNR 27.11 | @960 PSNR 26.62 SSIM 0.8043 kept 0.11
+  train mapped   frame 31 sharp 0.00000 w 1.0: @384 PSNR 17.70 | @960 PSNR 17.62 SSIM 0.7794 kept 0.05
+  train mapped   frame 32 sharp 0.00000 w 1.0: @384 PSNR 18.73 | @960 PSNR 18.61 SSIM 0.7938 kept 0.07
+  train mapped   frame 33 sharp 0.00000 w 1.0: @384 PSNR 19.01 | @960 PSNR 18.87 SSIM 0.7866 kept 0.04
+  train mapped   frame 34 sharp 0.00000 w 1.0: @384 PSNR 20.36 | @960 PSNR 20.22 SSIM 0.7942 kept 0.08
+  train mapped   frame 35 sharp 0.00000 w 1.0: @384 PSNR 19.28 | @960 PSNR 19.06 SSIM 0.7241 kept 0.04
+  train mapped   frame 36 sharp 0.00000 w 1.0: @384 PSNR 23.03 | @960 PSNR 22.56 SSIM 0.8111 kept 0.11
+  train mapped   frame 37 sharp 0.00000 w 1.0: @384 PSNR 22.32 | @960 PSNR 22.21 SSIM 0.8186 kept 0.11
+  train mapped   frame 38 sharp 0.00000 w 1.0: @384 PSNR 23.39 | @960 PSNR 23.09 SSIM 0.8419 kept 0.14
+  train mapped   frame 39 sharp 0.00000 w 1.0: @384 PSNR 22.31 | @960 PSNR 22.25 SSIM 0.8262 kept 0.19
+  train mapped   frame 40 sharp 0.00000 w 1.0: @384 PSNR 26.47 | @960 PSNR 26.17 SSIM 0.8834 kept 0.12
+  train mapped   frame 41 sharp 0.00000 w 1.0: @384 PSNR 24.03 | @960 PSNR 23.89 SSIM 0.8302 kept 0.15
+  train mapped   frame 42 sharp 0.00000 w 1.0: @384 PSNR 24.77 | @960 PSNR 24.60 SSIM 0.8343 kept 0.13
+  train mapped   frame 43 sharp 0.00000 w 1.0: @384 PSNR 25.24 | @960 PSNR 24.84 SSIM 0.8478 kept 0.10
+  train mapped   frame 44 sharp 0.00000 w 1.0: @384 PSNR 24.00 | @960 PSNR 23.78 SSIM 0.8659 kept 0.06
+  train mapped   frame 45 sharp 0.00000 w 1.0: @384 PSNR 22.14 | @960 PSNR 22.00 SSIM 0.8180 kept 0.15
+  train mapped   frame 46 sharp 0.00000 w 1.0: @384 PSNR 22.46 | @960 PSNR 22.25 SSIM 0.8029 kept 0.17
+  train mapped   frame 47 sharp 0.00000 w 1.0: @384 PSNR 23.77 | @960 PSNR 23.49 SSIM 0.8359 kept 0.18
+  train mapped   frame 49 sharp 0.00000 w 1.0: @384 PSNR 25.08 | @960 PSNR 24.38 SSIM 0.8288 kept 0.16
+  train mapped   frame 50 sharp 0.00000 w 1.0: @384 PSNR 26.29 | @960 PSNR 25.57 SSIM 0.8431 kept 0.21
+EVAL mapped   train views: PSNR 23.21 (covered 23.21) cov 1.00 depth 2.5 cm (geom 2.0 cm) | @960x720 PSNR 22.98 SSIM 0.8334 detail 0.07 | held-out: none (every frame is a keyframe) | G 188866
+TIME (CPU, s) ingest 0.0 densify 0.0 | per iteration: fwd 0.000 loss 0.000 bwd 0.000 adam 0.000 | prune 0.0 | total 33 s (mapping 0 s)
+WORK per iteration: instances 0, visible Gaussians 0, fwd lane-slots 0.00M, bwd SG-slots 0.00M, bwd SG-reductions 0.00M
