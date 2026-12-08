@@ -1,0 +1,65 @@
+{
+  "method": "Same RGB-D frames, camera intrinsics, 8mm finest voxel, .75 scale factor, .4 opacity, no far fill, no recovery, same current textured display renderer. Only switch the densification shader between v7 and current. Camera ordering is native. For robustness compare the trends across reruns. The single TUM view has no holdout.",
+  "reproduce": "python3 Tools/rgbdseedcheck/run.py --redwood /data/Redwood --tum /data/TUM --output /tmp/seed-check",
+  "synthetic_occlusion_check": "bash Tools/texelseedcheck/check.sh ../SplatSLAM_v7.0/SplatSLAM/Shaders ; inspect 'textured foreground edge' (smaller mean per-channel error is better). This controlled case separates true foreground colour from background behind the surfel.",
+  "results": {
+    "redwood": {
+      "fixed": {
+        "seeds": 47053,
+        "photo_psnr_valid_db": 26.79620933532715,
+        "photo_psnr_depth_edge_db": 21.08696746826172,
+        "holes_pct": {
+          "valid_depth": 0.31023592099424646,
+          "stable_depth": 0.08260697390215757,
+          "depth_edge": 1.91384689224862,
+          "invalid_depth": 69.14165620114309
+        }
+      },
+      "v7_matched": {
+        "seeds": 47053,
+        "photo_psnr_valid_db": 27.83541488647461,
+        "photo_psnr_depth_edge_db": 22.456890106201172,
+        "holes_pct": {
+          "valid_depth": 0.3258968689290522,
+          "stable_depth": 0.08005211903920426,
+          "depth_edge": 2.057835373170146,
+          "invalid_depth": 69.31850219135248
+        }
+      }
+    },
+    "tum": {
+      "fixed": {
+        "seeds": 41443,
+        "photo_psnr_valid_db": 24.30658531188965,
+        "photo_psnr_depth_edge_db": 18.186643600463867,
+        "holes_pct": {
+          "valid_depth": 1.0222558296376532,
+          "stable_depth": 0.43243243243243246,
+          "depth_edge": 5.090380890897353,
+          "invalid_depth": 88.48828843232872
+        }
+      },
+      "v7_matched": {
+        "seeds": 41443,
+        "photo_psnr_valid_db": 25.962615966796875,
+        "photo_psnr_depth_edge_db": 21.501283645629883,
+        "holes_pct": {
+          "valid_depth": 1.0308393452003841,
+          "stable_depth": 0.43336843336843334,
+          "depth_edge": 5.151710781149128,
+          "invalid_depth": 88.34119434007515
+        }
+      }
+    }
+  },
+  "foreground_edge_fixture": {
+    "baseline": {
+      "mean_absolute_channel_error": 0.141382,
+      "maximum_absolute_channel_error": 0.612831
+    },
+    "checked": {
+      "mean_absolute_channel_error": 0.011359,
+      "maximum_absolute_channel_error": 0.090134
+    }
+  }
+}

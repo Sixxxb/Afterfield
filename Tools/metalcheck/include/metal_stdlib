@@ -1,0 +1,191 @@
+// Minimal stand-in for Apple's <metal_stdlib>, used ONLY to syntax/type-check the project's
+// .metal sources with clang on Linux (see Tools/metalcheck/check.sh). It models the subset of
+// MSL the project uses: vector types (no multi-component swizzles), math, SIMD-group functions,
+// atomics, textures and samplers. Address-space qualifiers are erased, so address-space rules
+// are NOT checked here; that part was reviewed by hand.
+#pragma once
+#define __METAL_VERSION__ 310
+
+#define kernel
+#define vertex
+#define fragment
+#define device
+#define constant const
+#define threadgroup
+#define thread
+
+typedef unsigned int uint;
+typedef unsigned short ushort;
+typedef unsigned char uchar;
+typedef unsigned long ulong;
+
+template <typename T> struct vec2_t {
+    union { struct { T x, y; }; struct { T r, g; }; };
+    vec2_t() : x(T(0)), y(T(0)) {}
+    explicit vec2_t(T s) : x(s), y(s) {}
+    vec2_t(T a, T b) : x(a), y(b) {}
+    template <typename U> explicit vec2_t(const vec2_t<U>& o) : x(T(o.x)), y(T(o.y)) {}
+};
+template <typename T> struct vec3_t {
+    union { struct { T x, y, z; }; struct { T r, g, b; }; };
+    vec3_t() : x(T(0)), y(T(0)), z(T(0)) {}
+    explicit vec3_t(T s) : x(s), y(s), z(s) {}
+    vec3_t(T a, T b, T c) : x(a), y(b), z(c) {}
+    vec3_t(const vec2_t<T>& v, T c) : x(v.x), y(v.y), z(c) {}
+    template <typename U> explicit vec3_t(const vec3_t<U>& o) : x(T(o.x)), y(T(o.y)), z(T(o.z)) {}
+};
+template <typename T> struct vec4_t {
+    union { struct { T x, y, z, w; }; struct { T r, g, b, a; }; };
+    vec4_t() : x(T(0)), y(T(0)), z(T(0)), w(T(0)) {}
+    explicit vec4_t(T s) : x(s), y(s), z(s), w(s) {}
+    vec4_t(T a, T b, T c, T d) : x(a), y(b), z(c), w(d) {}
+    vec4_t(const vec3_t<T>& v, T d) : x(v.x), y(v.y), z(v.z), w(d) {}
+    vec4_t(const vec2_t<T>& u, const vec2_t<T>& v) : x(u.x), y(u.y), z(v.x), w(v.y) {}
+    template <typename U> explicit vec4_t(const vec4_t<U>& o) : x(T(o.x)), y(T(o.y)), z(T(o.z)), w(T(o.w)) {}
+};
+
+#define SHIM_VEC_OPS(V, N)                                                                  \
+    template <typename T> inline V<T> operator+(V<T> a, V<T> b) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] + (&b.x)[i]; return r; } \
+    template <typename T> inline V<T> operator-(V<T> a, V<T> b) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] - (&b.x)[i]; return r; } \
+    template <typename T> inline V<T> operator*(V<T> a, V<T> b) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] * (&b.x)[i]; return r; } \
+    template <typename T> inline V<T> operator/(V<T> a, V<T> b) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] / (&b.x)[i]; return r; } \
+    template <typename T> inline V<T> operator*(V<T> a, T s) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] * s; return r; } \
+    template <typename T> inline V<T> operator*(T s, V<T> a) { return a * s; } \
+    template <typename T> inline V<T> operator/(V<T> a, T s) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] / s; return r; } \
+    template <typename T> inline V<T> operator+(V<T> a, T s) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] + s; return r; } \
+    template <typename T> inline V<T> operator-(V<T> a, T s) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = (&a.x)[i] - s; return r; } \
+    template <typename T> inline V<T> operator-(V<T> a) { V<T> r; for (int i = 0; i < N; ++i) (&r.x)[i] = -(&a.x)[i]; return r; } \
+    template <typename T> inline V<T>& operator+=(V<T>& a, V<T> b) { a = a + b; return a; } \
+    template <typename T> inline V<T>& operator-=(V<T>& a, V<T> b) { a = a - b; return a; } \
+    template <typename T> inline V<T>& operator*=(V<T>& a, T s) { a = a * s; return a; } \
+    template <typename T> inline V<T>& operator/=(V<T>& a, T s) { a = a / s; return a; }
+SHIM_VEC_OPS(vec2_t, 2)
+SHIM_VEC_OPS(vec3_t, 3)
+SHIM_VEC_OPS(vec4_t, 4)
+
+typedef vec2_t<float> float2;  typedef vec3_t<float> float3;  typedef vec4_t<float> float4;
+typedef vec2_t<uint> uint2;    typedef vec3_t<uint> uint3;    typedef vec4_t<uint> uint4;
+typedef vec2_t<int> int2;      typedef vec3_t<int> int3;      typedef vec4_t<int> int4;
+typedef float half;            // the shim only checks syntax / types, not precision
+typedef vec2_t<half> half2;    typedef vec4_t<half> half4;
+
+// MSL vector comparisons return one Boolean per component, consumed by any().
+inline vec2_t<bool> operator<(int2 a, int b) { return vec2_t<bool>(a.x < b, a.y < b); }
+inline vec2_t<bool> operator>=(int2 a, int2 b) { return vec2_t<bool>(a.x >= b.x, a.y >= b.y); }
+inline float2 operator/(float a, float2 b) { return float2(a / b.x, a / b.y); }
+
+namespace metal {
+    inline bool any(vec2_t<bool> v) { return v.x || v.y; }
+    // ---- math ----
+    inline float exp(float x) { return __builtin_expf(x); }
+    inline float log(float x) { return __builtin_logf(x); }
+    inline float sin(float x) { return __builtin_sinf(x); }
+    inline float cos(float x) { return __builtin_cosf(x); }
+    inline float sqrt(float x) { return __builtin_sqrtf(x); }
+    inline float pow(float a, float b) { return __builtin_powf(a, b); }
+    inline float fabs(float x) { return __builtin_fabsf(x); }
+    inline float floor(float x) { return __builtin_floorf(x); }
+    inline float2 floor(float2 v) { return float2(floor(v.x), floor(v.y)); }
+    inline float3 floor(float3 v) { return float3(__builtin_floorf(v.x), __builtin_floorf(v.y), __builtin_floorf(v.z)); }
+    inline float log2(float x) { return __builtin_log2f(x); }
+    inline float ceil(float x) { return __builtin_ceilf(x); }
+    inline float min(float a, float b) { return a < b ? a : b; }
+    inline float max(float a, float b) { return a > b ? a : b; }
+    inline uint min(uint a, uint b) { return a < b ? a : b; }
+    inline uint max(uint a, uint b) { return a > b ? a : b; }
+    inline int min(int a, int b) { return a < b ? a : b; }
+    inline int max(int a, int b) { return a > b ? a : b; }
+    inline float clamp(float x, float a, float b) { return min(max(x, a), b); }
+    inline int clamp(int x, int a, int b) { return min(max(x, a), b); }
+    inline uint clamp(uint x, uint a, uint b) { return min(max(x, a), b); }
+    inline float saturate(float x) { return clamp(x, 0.0f, 1.0f); }
+    inline float3 saturate(float3 v) { return float3(saturate(v.x), saturate(v.y), saturate(v.z)); }
+    inline float sign(float x) { return x > 0.0f ? 1.0f : (x < 0.0f ? -1.0f : 0.0f); }
+    inline bool isfinite(float x) { return __builtin_isfinite(x); }
+    inline bool isnan(float x) { return __builtin_isnan(x); }
+    inline float mix(float a, float b, float t) { return a + (b - a) * t; }
+    inline float3 mix(float3 a, float3 b, float t) { return a + (b - a) * t; }
+    inline float dot(float2 a, float2 b) { return a.x * b.x + a.y * b.y; }
+    inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+    inline float dot(float4 a, float4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+    inline float3 cross(float3 a, float3 b) { return float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x); }
+    inline float length(float2 a) { return sqrt(dot(a, a)); }
+    inline float length(float3 a) { return sqrt(dot(a, a)); }
+    inline float2 normalize(float2 a) { return a / length(a); }
+    inline float3 normalize(float3 a) { return a / length(a); }
+    inline uint popcount(uint x) { return (uint)__builtin_popcount(x); }
+    template <typename T, typename U> inline T as_type(U u) { static_assert(sizeof(T) == sizeof(U), "as_type size"); T t; __builtin_memcpy(&t, &u, sizeof(T)); return t; }
+
+    // ---- SIMD-group ----
+    struct simd_vote {
+        typedef ulong vote_t;
+        explicit constexpr simd_vote(vote_t v = 0) : v_(v) {}
+        explicit constexpr operator vote_t() const { return v_; }
+        bool all() const { return false; }
+        bool any() const { return v_ != 0; }
+    private:
+        vote_t v_;
+    };
+    simd_vote simd_ballot(bool);
+    bool simd_any(bool);
+    bool simd_all(bool);
+    float simd_sum(float);
+    uint simd_sum(uint);
+    uint simd_max(uint);
+    float simd_max(float);
+    uint simd_min(uint);
+    float simd_min(float);
+    uint simd_prefix_exclusive_sum(uint);
+    bool simd_is_first();
+    uint simd_broadcast_first(uint);
+    float simd_broadcast_first(float);
+    float simd_prefix_exclusive_sum(float);
+
+    // ---- synchronisation ----
+    enum class mem_flags { mem_none, mem_device, mem_threadgroup, mem_texture };
+    void threadgroup_barrier(mem_flags);
+    void simdgroup_barrier(mem_flags);
+
+    // ---- atomics ----
+    enum memory_order { memory_order_relaxed };
+    struct atomic_uint { uint v; };
+    struct atomic_int { int v; };
+    struct atomic_float { float v; };
+    void atomic_store_explicit(atomic_uint*, uint, memory_order);
+    uint atomic_load_explicit(atomic_uint*, memory_order);
+    uint atomic_fetch_add_explicit(atomic_uint*, uint, memory_order);
+    uint atomic_fetch_max_explicit(atomic_uint*, uint, memory_order);
+    int atomic_fetch_max_explicit(atomic_int*, int, memory_order);
+    uint atomic_fetch_min_explicit(atomic_uint*, uint, memory_order);
+    float atomic_fetch_add_explicit(atomic_float*, float, memory_order);
+    bool atomic_compare_exchange_weak_explicit(atomic_uint*, uint*, uint, memory_order, memory_order);
+    uint atomic_exchange_explicit(atomic_uint*, uint, memory_order);
+    void atomic_store_explicit(atomic_float*, float, memory_order);
+
+    // ---- textures & samplers ----
+    enum class access { sample, read, write, read_write };
+    enum class coord { normalized, pixel };
+    enum class filter { nearest, linear };
+    enum class address { clamp_to_edge, clamp_to_zero, repeat, mirrored_repeat };
+    struct sampler {
+        template <typename... Args> constexpr sampler(Args...) {}
+    };
+    template <typename T> struct tex_vec { typedef vec4_t<T> type; };
+    template <typename T, access A = access::sample> struct texture2d {
+        typedef typename tex_vec<T>::type V;
+        V read(uint2) const;
+        V sample(sampler, float2) const;
+        void write(V, uint2) const;
+        uint get_width() const;
+        uint get_height() const;
+    };
+
+    // array<T, N> of textures / samplers as kernel arguments
+    template <typename T, unsigned long N> struct array {
+        const T& operator[](unsigned long i) const;
+        T& operator[](unsigned long i);
+        constexpr unsigned long size() const { return N; }
+    };
+
+    void discard_fragment();
+}

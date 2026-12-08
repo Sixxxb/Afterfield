@@ -1,0 +1,31 @@
+# Fallback for older Xcode versions: `brew install xcodegen && xcodegen generate`
+# (regenerates Afterfield.xcodeproj). Xcode 16+ can open the checked-in project directly.
+name: Afterfield
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    MTL_FAST_MATH: YES
+targets:
+  Afterfield:
+    type: application
+    platform: iOS
+    sources:
+      - path: SplatSLAM
+    settings:
+      base:
+        INFOPLIST_FILE: Config/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        PRODUCT_BUNDLE_IDENTIFIER: com.sixxxb.Afterfield
+        SWIFT_OBJC_BRIDGING_HEADER: SplatSLAM/SplatSLAM-Bridging-Header.h
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTED_PLATFORMS: iphoneos
+        MTL_HEADER_SEARCH_PATHS: $(SRCROOT)/SplatSLAM/Shaders
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        DEVELOPMENT_TEAM: JW7BTDR8CN
+        MARKETING_VERSION: "8.0"
+        CURRENT_PROJECT_VERSION: "8"

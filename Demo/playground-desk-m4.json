@@ -1,0 +1,16 @@
+{
+  "pixels": {
+    "behind": {
+      "detectable_car_pixels": 390,
+      "hidden_by_scene_depth": 293
+    },
+    "clear": {
+      "detectable_car_pixels": 397,
+      "hidden_by_scene_depth": 0
+    }
+  },
+  "map_centers": 41443,
+  "source": "Open3D SampleTUMRGBDImage, single Kinect capture and a frozen seeded map.",
+  "pixel_rule": "In each fixed ROI, maximum channel difference from no-car image >.05 without depth and <.01 with depth. The published frame is same-view, with metric up aligned to the tabletop. Depth intervals between the die and the hidden car are unobserved.",
+  "reproduce": "python3 Tools/playgroundcheck/desk.py --map /tmp/seed-check/tum/fixed --depth /data/TUM/TUM_depth.png --output /tmp/play-desk"
+}

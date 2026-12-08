@@ -1,0 +1,184 @@
+{
+  "method": "Apple GPU production densifiers, one launch per training image. Each ray sees empty input render; persistent voxel hash and supported historical depth apply. No optimization, TSDF or ARKit temporal smoothing. Confidence 2 wherever depth was nonzero. Input depth point-sampled to 256x192. All textured maps rendered by current detailed Metal shader at 640x480. 4-ok is a 3D Gaussian map rendered by its own shader. PSNR uses 50% gray under remaining transparency.",
+  "split": "Redwood living-room1 synthetic, train 0,1,3,4; evaluate 2. TUM real Kinect, single capture, same-view evaluation. Both use fx=fy=525, cx=319.5, cy=239.5. No captured paired ARKit raw and smoothed depth.",
+  "modes": "before uses previous v8 12GB voxel/recovery parameters with learned model disabled. voxel_only changes 6mm to 8mm. fixed additionally disables raw-only hole recovery as on the smoothed baseline. v7 and four_ok are complete historical seeding shaders and parameters (including 5.5m far fill); multiple factors change.",
+  "metrics": "Valid surface 0.15<z<4.5m. Stable pixel requires all 5x5 samples and range<3cm+2%z. Depth edge is remaining valid mask. Holes mean rendered alpha<0.5. 4x4 bins with >=75% stable pixels count as competing layers when both a center within 3cm+2%z and one farther in front project there. P90 absolute center depth error uses stable pixels and |error|<15cm. The center metrics cannot establish absence of ghosting.",
+  "redwood_source": "https://www.open3d.org/docs/latest/python_api/open3d.data.SampleRedwoodRGBDImages.html",
+  "tum_source": "https://www.open3d.org/docs/latest/python_api/open3d.data.SampleTUMRGBDImage.html",
+  "results": {
+    "redwood": {
+      "before": {
+        "seeds": 69669,
+        "sigma_under_5.9mm": 13854,
+        "tangent_sigma_median_mm": 9.0,
+        "tangent_sigma_p90_mm": 18.0,
+        "projected_beyond_4.5m": 0,
+        "near_surface_zerr_p90_mm": 14.042515754699707,
+        "foreground_violation_pct": 0.009122090053273005,
+        "competing_layers_stable_bins_pct": 0.02153316106804479,
+        "photo_psnr_valid_db": 26.39329719543457,
+        "holes_pct": {
+          "valid_depth": 0.7181663267246619,
+          "stable_depth": 0.19672382444740616,
+          "depth_edge": 4.391648668106551,
+          "invalid_depth": 69.63374939129098
+        }
+      },
+      "voxel_only": {
+        "seeds": 47053,
+        "sigma_under_5.9mm": 0,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 0,
+        "near_surface_zerr_p90_mm": 15.465127944946289,
+        "foreground_violation_pct": 0.013863088141514403,
+        "competing_layers_stable_bins_pct": 0.02871088142405972,
+        "photo_psnr_valid_db": 26.786434173583984,
+        "holes_pct": {
+          "valid_depth": 0.32030367323805015,
+          "stable_depth": 0.08005211903920426,
+          "depth_edge": 2.0128389728821694,
+          "invalid_depth": 69.467155342543
+        }
+      },
+      "fixed": {
+        "seeds": 47053,
+        "sigma_under_5.9mm": 0,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 0,
+        "near_surface_zerr_p90_mm": 15.449380874633789,
+        "foreground_violation_pct": 0.01386924079775873,
+        "competing_layers_stable_bins_pct": 0.02871088142405972,
+        "photo_psnr_valid_db": 26.79351043701172,
+        "holes_pct": {
+          "valid_depth": 0.3341002226091885,
+          "stable_depth": 0.08771668362806423,
+          "depth_edge": 2.0698344132469404,
+          "invalid_depth": 69.10064843529743
+        }
+      },
+      "v7": {
+        "seeds": 59784,
+        "sigma_under_5.9mm": 0,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 10240,
+        "near_surface_zerr_p90_mm": 15.453573226928711,
+        "foreground_violation_pct": 0.013258379295714893,
+        "competing_layers_stable_bins_pct": 0.02871088142405972,
+        "photo_psnr_valid_db": 28.012847900390625,
+        "holes_pct": {
+          "valid_depth": 0.27071067144449873,
+          "stable_depth": 0.0562068069849732,
+          "depth_edge": 1.7818574514038878,
+          "invalid_depth": 0.005125970730707127
+        }
+      },
+      "four_ok": {
+        "seeds": 88136,
+        "sigma_under_5.9mm": 14842,
+        "tangent_sigma_median_mm": 5.999999523162842,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 7445,
+        "near_surface_zerr_p90_mm": 13.041675567626953,
+        "foreground_violation_pct": 0.011697665480189167,
+        "competing_layers_stable_bins_pct": 0.02871088142405972,
+        "photo_psnr_valid_db": 26.961763381958008,
+        "holes_pct": {
+          "valid_depth": 0.0,
+          "stable_depth": 0.0,
+          "depth_edge": 0.0,
+          "invalid_depth": 0.0025629853653535636
+        }
+      }
+    },
+    "tum": {
+      "before": {
+        "seeds": 44461,
+        "sigma_under_5.9mm": 8638,
+        "tangent_sigma_median_mm": 9.0,
+        "tangent_sigma_p90_mm": 18.0,
+        "projected_beyond_4.5m": 0,
+        "near_surface_zerr_p90_mm": 13.000011444091797,
+        "foreground_violation_pct": 0.0,
+        "competing_layers_stable_bins_pct": 0.0,
+        "photo_psnr_valid_db": 24.40716552734375,
+        "holes_pct": {
+          "valid_depth": 1.4792258486440089,
+          "stable_depth": 0.6790686790686791,
+          "depth_edge": 6.998063266623627,
+          "invalid_depth": 88.95675113917979
+        }
+      },
+      "voxel_only": {
+        "seeds": 41443,
+        "sigma_under_5.9mm": 0,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 0,
+        "near_surface_zerr_p90_mm": 14.000177383422852,
+        "foreground_violation_pct": 0.0,
+        "competing_layers_stable_bins_pct": 0.0,
+        "photo_psnr_valid_db": 24.2813777923584,
+        "holes_pct": {
+          "valid_depth": 1.016942224765486,
+          "stable_depth": 0.42494442494442497,
+          "depth_edge": 5.100064557779213,
+          "invalid_depth": 88.56503317611319
+        }
+      },
+      "fixed": {
+        "seeds": 41443,
+        "sigma_under_5.9mm": 0,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 0,
+        "near_surface_zerr_p90_mm": 14.000177383422852,
+        "foreground_violation_pct": 0.0,
+        "competing_layers_stable_bins_pct": 0.0,
+        "photo_psnr_valid_db": 24.300647735595703,
+        "holes_pct": {
+          "valid_depth": 1.0112198810569986,
+          "stable_depth": 0.4235404235404235,
+          "depth_edge": 5.064557779212396,
+          "invalid_depth": 88.40834599088656
+        }
+      },
+      "v7": {
+        "seeds": 47170,
+        "sigma_under_5.9mm": 0,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 5727,
+        "near_surface_zerr_p90_mm": 14.027595520019531,
+        "foreground_violation_pct": 0.0,
+        "competing_layers_stable_bins_pct": 0.0,
+        "photo_psnr_valid_db": 26.153850555419922,
+        "holes_pct": {
+          "valid_depth": 0.8910506631787619,
+          "stable_depth": 0.4127764127764128,
+          "depth_edge": 4.189799870884441,
+          "invalid_depth": 1.1911423774882084
+        }
+      },
+      "four_ok": {
+        "seeds": 42152,
+        "sigma_under_5.9mm": 1450,
+        "tangent_sigma_median_mm": 11.999999046325684,
+        "tangent_sigma_p90_mm": 23.999998092651367,
+        "projected_beyond_4.5m": 4487,
+        "near_surface_zerr_p90_mm": 13.667106628417969,
+        "foreground_violation_pct": 0.0,
+        "competing_layers_stable_bins_pct": 0.0,
+        "photo_psnr_valid_db": 24.442611694335938,
+        "holes_pct": {
+          "valid_depth": 0.022889374833949847,
+          "stable_depth": 0.02059202059202059,
+          "depth_edge": 0.03873466752743705,
+          "invalid_depth": 0.5388120553201695
+        }
+      }
+    }
+  }
+}

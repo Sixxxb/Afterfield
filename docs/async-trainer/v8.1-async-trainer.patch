@@ -1,0 +1,833 @@
+--- a/SplatSLAM/Engine/MapTrainer.swift
++++ b/SplatSLAM/Engine/MapTrainer.swift
+@@ -29,8 +29,26 @@
+     private var correctionCount = 0
+ 
+     private var textureCache: CVMetalTextureCache?
+-    private let inflight = DispatchSemaphore(value: 2)
+     private var lastCommitted: MTLCommandBuffer?
++    // v8.1 GPU timeline: every trainer command buffer waits (on the GPU) for the previous one's signal, so the
++    // untracked Gaussian buffers stay ordered without the trainer thread blocking in waitUntilCompleted.
++    private let timeline: MTLSharedEvent
++    private var timelineValue: UInt64 = 0
++    /// Work whose results the CPU must read before dependent work is encoded (keyframe ingest, prune).
++    /// At most one at a time; resolved on the trainer thread by step() once its command buffer finished.
++    private struct PendingResolve {
++        let cb: MTLCommandBuffer
++        let blocksTraining: Bool              // prune swaps the parameter buffers: no Adam step may be encoded meanwhile
++        let isIngest: Bool
++        let apply: (MTLCommandBuffer) -> Void
++    }
++    private var pendingResolve: PendingResolve?
++    private var pruneDue = false
++    /// snapshot of raster.counts copied at the end of the pending command buffer (later buffers may reuse slots)
++    private let resolveCounts: MTLBuffer
++    /// end of the previous training command buffer: wall time per iteration excludes queueing behind it
++    private let lastTrainCompletion = Locked<CFTimeInterval>(0)
++    private let kfTextures: KeyframeTexturePool
+     private let scan: GPUScan
+     private let voxelTable: MTLBuffer
+     private let voxelEntries: Int
+@@ -39,6 +57,7 @@
+ 
+     // v5 detail at display resolution: HR crops, detail seeds, keyframe pose refinement, exposure compensation
+     private let ingestHrPSO, detailPSO: MTLComputePipelineState
++    private let lidarValidPSO: MTLComputePipelineState
+     /// 4 ring slots of per-threadgroup pose gradients (SP_POSE_STRIDE floats each), written by backward_adam
+     private let posePartials: MTLBuffer
+     private let poseGroups: Int                 // threadgroups per slot (capacity / backward_adam threadgroup width)
+@@ -134,6 +153,12 @@
+         posePartials = ctx.makeBuffer(length: 4 * poseGroups * Int(SP_POSE_STRIDE) * 4, label: "train.posePartials", shared: true)
+         memset(posePartials.contents(), 0, posePartials.length)
+         tsdf = TSDFVolume(ctx: ctx, maxBlocks: cfg.tsdfMaxBlocks)
++        guard let event = ctx.device.makeSharedEvent() else { fatalError("Could not create the trainer timeline event") }
++        event.label = "trainer.timeline"
++        timeline = event
++        resolveCounts = ctx.makeBuffer(length: Int(SP_COUNT_SLOTS) * 4, label: "train.resolveCounts", shared: true)
++        lidarValidPSO = ctx.pipeline("lidar_valid_count")
++        kfTextures = KeyframeTexturePool(device: ctx.device, cfg: cfg)
+         var cache: CVMetalTextureCache?
+         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, ctx.device, nil, &cache)
+         textureCache = cache
+@@ -256,14 +281,21 @@
+                 return
+             }
+         }
++        // v8.1: pick up a finished keyframe / prune and a finished detail pass without blocking
++        resolvePending(wait: false)
++        settleDetail(wait: false)
++        // a keyframe and an anchor correction both need an exact map.count (no append still in flight)
++        let mapSettled = pendingResolve == nil && detailCB == nil
++        let ingestInFlight = pendingResolve?.isIngest == true
+         let mappingAtStart = mappingEnabled.get()
+         let work: StepWork = pending.update { w in
+-            let input: KeyframeInput? = w.inputs.isEmpty ? nil : w.inputs.removeFirst()
++            let input: KeyframeInput? = (w.inputs.isEmpty || !mapSettled) ? nil : w.inputs.removeFirst()
+             // Export a finished take only after its final queued keyframe has entered the map.
+-            let canExport = mappingAtStart || input == nil
+-            let result = StepWork(input: input, anchorUpdates: w.anchorUpdates, reset: w.resetRequested,
++            let canExport = mappingAtStart || (input == nil && w.inputs.isEmpty && !ingestInFlight)
++            let anchors = mapSettled ? w.anchorUpdates : [:]
++            let result = StepWork(input: input, anchorUpdates: anchors, reset: w.resetRequested,
+                                   export: canExport ? w.exportRequest : nil, dataset: canExport ? w.datasetRequest : nil, profile: w.profileRequest)
+-            w.anchorUpdates = [:]
++            if mapSettled { w.anchorUpdates = [:] }
+             w.resetRequested = false
+             if canExport {
+                 w.exportRequest = nil
+@@ -293,6 +325,16 @@
+             Thread.sleep(forTimeInterval: 0.005)
+             return
+         }
++        // v8.1: a prune swaps the parameter buffers when it finishes; nothing may train on the old set meanwhile
++        if pendingResolve?.blocksTraining == true {
++            Thread.sleep(forTimeInterval: 0.001)
++            return
++        }
++        if pruneDue && pendingResolve == nil && detailCB == nil {
++            pruneDue = false
++            prune(cfg)
++            return
++        }
+ 
+         let now = ProcessInfo.processInfo.systemUptime
+         let thermal = ProcessInfo.processInfo.thermalState
+@@ -306,10 +348,11 @@
+         let stats = statsBox.get()
+         let rate: Double
+         if mapping {
+-            // Allow one optimizer command buffer on the live queue. Poll instead of blocking
+-            // so the next keyframe or reset can be picked up even while that buffer finishes.
+-            if let previous = lastCommitted, previous.status != .completed && previous.status != .error {
+-                Thread.sleep(forTimeInterval: 0.002)
++            // v8.1: keep up to liveMaxInflight trainer command buffers queued (GPU-ordered by the timeline) so the
++            // GPU does not idle while the next one is encoded. Poll instead of blocking so the next keyframe or
++            // reset is picked up even while they finish.
++            if gpuInflight >= max(1, cfg.liveMaxInflight) {
++                Thread.sleep(forTimeInterval: 0.001)
+                 return
+             }
+             rate = liveTrainingBudget.rate(at: now, displayLoad: displayLoad.get(), lateFraction: displayLate.get(),
+@@ -321,6 +364,10 @@
+                 return
+             }
+         } else {
++            if gpuInflight >= 2 {
++                Thread.sleep(forTimeInterval: 0.001)
++                return
++            }
+             // Offline refinement can use the original two-deep pipeline and broader GPU budget.
+             let available = max(100.0, 1_000 * cfg.gpuBudgetPaused - displayLoad.get())
+             rate = min(max(1, cfg.maxItersPerSecond) * thermalFactor,
+@@ -332,11 +379,12 @@
+             return
+         }
+         let before = iteration
+-        trainIteration(cfg, uniformSampling: !mapping)
++        // no new detail pass while a keyframe or a prune waits for the append cursor to settle
++        trainIteration(cfg, uniformSampling: !mapping, allowDetail: !pruneDue && pending.get().inputs.isEmpty)
+         guard iteration != before else { return }
+         lastIterTime = now
+         rateWindowCount += 1
+-        if cfg.pruneInterval > 0 && iteration % cfg.pruneInterval == 0 { prune(cfg) }
++        if cfg.pruneInterval > 0 && iteration % cfg.pruneInterval == 0 { pruneDue = true }
+     }
+ 
+     private func updateRateWindow(at now: TimeInterval, thermal: ProcessInfo.ThermalState) {
+@@ -388,12 +436,66 @@
+         }
+     }
+ 
++    /// Blocking drain: only for reset, export, edit pause and diagnostics (never on the live path).
+     private func waitForInflight() {
+         lastCommitted?.waitUntilCompleted()
+         lastCommitted = nil
++        resolvePending(wait: true)
+         settleDetail(wait: true)
+     }
+ 
++    // MARK: - v8.1 GPU timeline
++
++    /// Trainer command buffer that starts on the GPU only after the previously committed one signalled.
++    private func makeChainedCB(_ label: String) -> MTLCommandBuffer? {
++        guard let cb = ctx.trainQueue.makeCommandBuffer() else { return nil }
++        cb.label = label
++        cb.encodeWaitForEvent(timeline, value: timelineValue)
++        return cb
++    }
++
++    /// Signals the next timeline value after the buffer's work and commits. A failed buffer may never reach its
++    /// signal, so its completion handler advances the timeline from the CPU (later buffers must not hang).
++    @discardableResult
++    private func commitChained(_ cb: MTLCommandBuffer) -> UInt64 {
++        timelineValue += 1
++        let value = timelineValue
++        cb.encodeSignalEvent(timeline, value: value)
++        let event = timeline
++        cb.addCompletedHandler { buffer in
++            if buffer.status == .error && event.signaledValue < value { event.signaledValue = value }
++        }
++        cb.commit()
++        lastCommitted = cb
++        return value
++    }
++
++    /// Trainer command buffers committed but not yet finished on the GPU.
++    private var gpuInflight: Int { Int(timelineValue - min(timeline.signaledValue, timelineValue)) }
++
++    /// Runs the pending ingest / prune result on this thread once its command buffer finished.
++    /// Returns true when nothing is pending any more.
++    @discardableResult
++    private func resolvePending(wait: Bool) -> Bool {
++        guard let p = pendingResolve else { return true }
++        if wait { p.cb.waitUntilCompleted() } else if p.cb.status != .completed && p.cb.status != .error { return false }
++        pendingResolve = nil
++        p.apply(p.cb)
++        return true
++    }
++
++    /// Copies raster.counts into resolveCounts at the end of `cb` (read by the resolve step).
++    private func encodeCountsSnapshot(_ cb: MTLCommandBuffer) {
++        guard let blit = cb.makeBlitCommandEncoder() else { return }
++        blit.copy(from: raster.counts, sourceOffset: 0, to: resolveCounts, destinationOffset: 0,
++                  size: min(raster.counts.length, resolveCounts.length))
++        blit.endEncoding()
++    }
++
++    private func resolvedCount(_ slot: Int32) -> Int {
++        Int(resolveCounts.contents().load(fromByteOffset: Int(slot) * 4, as: UInt32.self))
++    }
++
+     /// v5: the Gaussians a detail pass appended become part of the map once its command buffer completed
+     /// (the append cursor lives in raster.counts; nothing else moves it between the pass and this read).
+     private func settleDetail(wait: Bool) {
+@@ -419,17 +521,17 @@
+     }
+ 
+     private func clearVoxels(wait: Bool) {
+-        guard let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return }
++        guard let cb = makeChainedCB("clear voxels"), let enc = cb.makeComputeCommandEncoder() else { return }
+         ctx.encodeFill(enc, buffer: voxelTable, value: 0, count: voxelEntries)
+         enc.endEncoding()
+-        cb.commit()
+-        if wait { cb.waitUntilCompleted() } else { lastCommitted = cb }
++        commitChained(cb)
++        if wait { cb.waitUntilCompleted() }
+     }
+ 
+     /// Clears the voxel hash and re-inserts the voxels of all live Gaussians.
+     private func rebuildVoxels(voxelMin: Float) {
+         let n = map.count
+-        guard let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return }
++        guard let cb = makeChainedCB("rebuild voxels"), let enc = cb.makeComputeCommandEncoder() else { return }
+         ctx.encodeFill(enc, buffer: voxelTable, value: 0, count: voxelEntries)
+         if n > 0 {
+             enc.setBuffer(map.currentParams, offset: 0, index: 0)
+@@ -441,8 +543,7 @@
+             enc.dispatch1D(voxelPSO, count: n)
+         }
+         enc.endEncoding()
+-        cb.commit()
+-        lastCommitted = cb
++        commitChained(cb)
+     }
+ 
+     // MARK: - keyframes
+@@ -459,7 +560,8 @@
+ 
+     private func ingest(_ input: KeyframeInput) {
+         let cfg = settings.get()
+-        waitForInflight()          // v5: a detail pass may still be appending to the map
++        // v8.1: no CPU wait. step() calls this only with no keyframe / prune result pending and no detail pass in
++        // flight (they move the append cursor); the timeline runs it after the queued training buffers.
+         guard let cache = textureCache,
+               let yCV = makeTexture(cache, input.capturedImage, .r8Unorm, plane: 0),
+               let cCV = makeTexture(cache, input.capturedImage, .rg8Unorm, plane: 1),
+@@ -470,7 +572,6 @@
+               let dTex = CVMetalTextureGetTexture(dCV),
+               let fTex = CVMetalTextureGetTexture(fCV) else { return }
+ 
+-        let lidarValid = MapTrainer.validDepthFraction(depth: input.depthMap, confidence: input.confidenceMap, cfg: cfg)
+         if cfg.recordDataset {
+             recorder.record(id: input.id, pixelBuffer: input.capturedImage, depthMap: input.depthMap,
+                             confidenceMap: input.confidenceMap, intrinsics: input.intrinsics,
+@@ -478,20 +579,18 @@
+         }
+ 
+         let W = raster.width, H = raster.height
+-        let color = ctx.makeTexture(.rgba8Unorm, width: W, height: H, usage: [.shaderRead, .shaderWrite],
+-                                    label: "kf\(input.id).color")
+-        let depth = ctx.makeTexture(.r16Float, width: W, height: H, usage: [.shaderRead, .shaderWrite],
+-                                    label: "kf\(input.id).depth")
++        let color = kfTextures.make(.rgba8Unorm, width: W, height: H, label: "kf\(input.id).color")
++        let depth = kfTextures.make(.r16Float, width: W, height: H, label: "kf\(input.id).depth")
+         let K = input.intrinsics.scaled(toWidth: W, height: H)
+         let transform = earlyAnchorUpdates.removeValue(forKey: input.id) ?? input.arkitTransform
+         let kf = Keyframe(id: input.id, color: color, depth: depth, arkitTransform: transform,
+                           intrinsics: K, timestamp: input.timestamp)
+         let depthW = dTex.width, depthH = dTex.height
+-        // v4.0: the keyframe's LiDAR goes into the TSDF (CPU copy into its frame buffers; GPU fusion below)
++        // v4.0: the keyframe's LiDAR goes into the TSDF (CPU copy into its frame buffers; GPU fusion below).
++        // v8.1: safe without a wait: the previous keyframe's fusion finished before its result was resolved.
+         let useTSDF = cfg.tsdfCarve && tsdf.loadFrame(depth: input.depthMap, confidence: input.confidenceMap)
+ 
+-        guard let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return }
+-        cb.label = "keyframe \(input.id)"
++        guard let cb = makeChainedCB("keyframe \(input.id)"), let enc = cb.makeComputeCommandEncoder() else { return }
+ 
+         // 1. colour + depth at training resolution
+         var ip = IngestParams()
+@@ -512,9 +611,8 @@
+         // 1b. (v5) HR copy for crop training: luma + half-resolution chroma (~1 MB at 960x720)
+         if cfg.hrTraining {
+             let (hw, hh) = cfg.hrSize
+-            let hy = ctx.makeTexture(.r8Unorm, width: hw, height: hh, usage: [.shaderRead, .shaderWrite], label: "kf\(input.id).hrY")
+-            let hc = ctx.makeTexture(.rg8Unorm, width: hw / 2, height: hh / 2, usage: [.shaderRead, .shaderWrite],
+-                                     label: "kf\(input.id).hrC")
++            let hy = kfTextures.make(.r8Unorm, width: hw, height: hh, label: "kf\(input.id).hrY")
++            let hc = kfTextures.make(.rg8Unorm, width: hw / 2, height: hh / 2, label: "kf\(input.id).hrC")
+             enc.setTexture(yTex, index: 0)
+             enc.setTexture(cTex, index: 1)
+             enc.setTexture(hy, index: 2)
+@@ -577,8 +675,9 @@
+         let maxVerify = Int(SP_VERIFY_VIEWS)
+         var verifyTextures: [MTLTexture?] = verifyViews.prefix(maxVerify).map { verifyRing[$0.slot] }
+         while verifyTextures.count < maxVerify { verifyTextures.append(dTex) }    // unused slots (numViews)
+-        raster.counts.contents().storeBytes(of: UInt32(0), toByteOffset: Int(SP_COUNT_VERIFY_REJECT) * 4, as: UInt32.self)
+-        raster.counts.contents().storeBytes(of: UInt32(0), toByteOffset: Int(SP_COUNT_VERIFY_CHECK) * 4, as: UInt32.self)
++        // v8.1: zeroed on the GPU (a CPU store could race a queued command buffer); before the densify bindings
++        ctx.encodeFill(enc, buffer: raster.counts, offset: Int(SP_COUNT_VERIFY_REJECT) * 4, value: 0, count: 1)
++        ctx.encodeFill(enc, buffer: raster.counts, offset: Int(SP_COUNT_VERIFY_CHECK) * 4, value: 0, count: 1)
+         enc.setTexture(dTex, index: 0)
+         enc.setTexture(fTex, index: 1)
+         enc.setTexture(color, index: 2)
+@@ -604,24 +703,53 @@
+         let pushed = cfg.seedVerify && encodeVerifyPush(enc, cfg, depth: dTex, confidence: fTex, pose: kf.pose,
+                                                          depthIntrinsics: Kd, usesRawDepth: input.usesRawDepth)
+         if useTSDF { tsdf.encodeIntegrate(enc, camToWorld: kf.pose.camToWorld, depthIntrinsics: Kd.packed, cfg: cfg) }
+-        enc.endEncoding()
+-        cb.commit()
+-        // CVMetalTextures must outlive the GPU work that samples them
+-        withExtendedLifetime((yCV, cCV, dCV, fCV)) {
+-            cb.waitUntilCompleted()
++
++        // 5. (v8.1) share of usable LiDAR pixels for the HUD, counted here instead of a CPU loop over the buffers
++        let countLidar = fTex.width == depthW && fTex.height == depthH
++        if countLidar {
++            ctx.encodeFill(enc, buffer: raster.counts, offset: Int(SP_COUNT_LIDAR_VALID) * 4, value: 0, count: 1)
++            var lv = LidarFilterParams()
++            lv.size = SIMD2<UInt32>(UInt32(depthW), UInt32(depthH))
++            lv.minConfidence = cfg.minConfidence
++            lv.minDepth = cfg.minDepth
++            lv.maxDepth = cfg.maxDepth
++            enc.setTexture(dTex, index: 0)
++            enc.setTexture(fTex, index: 1)
++            enc.setBuffer(raster.counts, offset: 0, index: 0)
++            enc.setBytes(&lv, length: MemoryLayout<LidarFilterParams>.stride, index: 1)
++            enc.dispatch2D(lidarValidPSO, width: depthW, height: depthH)
+         }
+-        lastCommitted = nil
++        enc.endEncoding()
++        encodeCountsSnapshot(cb)
++
++        // v8.1: no waitUntilCompleted. The keyframe joins the map when step() sees the buffer finished; training
++        // meanwhile continues on the first `n` Gaussians (densify only appends behind them).
++        let cvTextures = (yCV, cCV, dCV, fCV)       // CVMetalTextures must outlive the GPU work that samples them
++        let lidarPixels = countLidar ? depthW * depthH : 0
++        let verifyCount = Int(vp.numViews)
++        pendingResolve = PendingResolve(cb: cb, blocksTraining: false, isIngest: true) { [unowned self] cb in
++            withExtendedLifetime(cvTextures) {}
++            self.finishIngest(cb, kf: kf, transform: transform, previousCount: n, verifyViews: verifyCount,
++                              pushed: pushed, lidarPixels: lidarPixels, cfg: cfg)
++        }
++        commitChained(cb)
++    }
++
++    /// v8.1: second half of ingest, on the trainer thread after the keyframe's command buffer finished.
++    private func finishIngest(_ cb: MTLCommandBuffer, kf: Keyframe, transform: simd_float4x4, previousCount n: Int,
++                              verifyViews numViews: Int, pushed: Bool, lidarPixels: Int, cfg: SLAMSettings) {
+         if cb.status != .completed {
+             print("Keyframe command buffer failed: \(String(describing: cb.error))")
++            kfTextures.recycle(kf)
+             return
+         }
+ 
+-        let appended = Int(raster.counts.contents().load(fromByteOffset: Int(SP_COUNT_APPEND) * 4, as: UInt32.self))
++        let appended = resolvedCount(SP_COUNT_APPEND)
+         let newCount = min(appended, map.capacity)
+         map.setCount(newCount)
+-        if vp.numViews > 0 {
+-            let rej = Int(raster.counts.contents().load(fromByteOffset: Int(SP_COUNT_VERIFY_REJECT) * 4, as: UInt32.self))
+-            let chk = Int(raster.counts.contents().load(fromByteOffset: Int(SP_COUNT_VERIFY_CHECK) * 4, as: UInt32.self))
++        if numViews > 0 {
++            let rej = resolvedCount(SP_COUNT_VERIFY_REJECT)
++            let chk = resolvedCount(SP_COUNT_VERIFY_CHECK)
+             verifyRejectedTotal += rej
+             // most of this keyframe contradicts the stored views: a pose jump, not floaters -> do not let the
+             // stale views veto the next keyframes (the holes left now are re-seeded by the next keyframe)
+@@ -630,6 +758,7 @@
+                 verifyFlushes += 1
+             }
+         }
++        let lidarValid = lidarPixels > 0 ? Float(resolvedCount(SP_COUNT_LIDAR_VALID)) / Float(lidarPixels) : 0
+         let rejected = verifyRejectedTotal, flushes = verifyFlushes
+         let tsdfBlocks = tsdf.blockCount, tsdfOverflow = tsdf.overflowCount
+         let kfGpuMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+@@ -639,11 +768,16 @@
+         keyframes.append(kf)
+         keyframeById[kf.id] = kf
+         kfTransforms[kf.id] = transform
+-        // v5 HR ring: only the newest hrMaxKeyframes keep their HR copy
++        // v5 HR ring: only the newest hrMaxKeyframes keep their HR copy (v8.1: its textures go back to the pool)
+         var withHR = 0
+         for k in keyframes.reversed() where k.hrY != nil {
+             withHR += 1
+-            if withHR > max(1, cfg.hrMaxKeyframes) { k.hrY = nil; k.hrC = nil }
++            if withHR > max(1, cfg.hrMaxKeyframes) {
++                kfTextures.recycle(k.hrY)
++                kfTextures.recycle(k.hrC)
++                k.hrY = nil
++                k.hrC = nil
++            }
+         }
+         maxKeyframeId = max(maxKeyframeId, kf.id)
+         if keyframes.count > cfg.effectiveMaxKeyframes {
+@@ -652,6 +786,7 @@
+             let victim = Int.random(in: 0..<(keyframes.count - protectRecent))
+             let removed = keyframes.remove(at: victim)
+             keyframeById[removed.id] = nil
++            kfTextures.recycle(removed)
+         }
+         let kfCount = keyframes.count
+         statsBox.update { st in
+@@ -740,45 +875,12 @@
+ 
+     // MARK: - v4.0 TSDF carving
+ 
+-    /// Gaussians whose centre lies in well-observed fused free space (own command buffer: the parameters are
+-    /// untracked and prune reads them next). Returns the number removed. Caller has waited for in-flight work.
+-    private func tsdfCarve(_ cfg: SLAMSettings) -> Int {
+-        let n = map.count
+-        guard cfg.tsdfCarve, cfg.tsdfCarveThreshold < 1, n > 0, tsdf.framesIntegrated > 0,
+-              let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return 0 }
+-        cb.label = "tsdf carve"
++    /// Gaussians whose centre lies in well-observed fused free space. v8.1: encoded into the prune command buffer
++    /// (memory barrier after it, the parameters are untracked); the count is read on resolve. Returns whether encoded.
++    private func encodeTSDFCarve(_ enc: MTLComputeCommandEncoder, _ cfg: SLAMSettings, count n: Int) -> Bool {
++        guard cfg.tsdfCarve, cfg.tsdfCarveThreshold < 1, n > 0, tsdf.framesIntegrated > 0 else { return false }
+         tsdf.encodeCarve(enc, params: map.currentParams, count: n, cfg: cfg)
+-        enc.endEncoding()
+-        cb.commit()
+-        cb.waitUntilCompleted()
+-        guard cb.status == .completed else { return 0 }
+-        let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
+-        statsBox.update { $0.tsdfCarveMs = ms }
+-        return tsdf.carvedLast
+-    }
+-
+-    /// Share of LiDAR pixels with sufficient confidence inside the depth range (CPU, 49k pixels).
+-    static func validDepthFraction(depth: CVPixelBuffer, confidence: CVPixelBuffer, cfg: SLAMSettings) -> Float {
+-        CVPixelBufferLockBaseAddress(depth, .readOnly)
+-        CVPixelBufferLockBaseAddress(confidence, .readOnly)
+-        defer {
+-            CVPixelBufferUnlockBaseAddress(confidence, .readOnly)
+-            CVPixelBufferUnlockBaseAddress(depth, .readOnly)
+-        }
+-        let w = CVPixelBufferGetWidth(depth), h = CVPixelBufferGetHeight(depth)
+-        guard w == CVPixelBufferGetWidth(confidence), h == CVPixelBufferGetHeight(confidence),
+-              let db = CVPixelBufferGetBaseAddress(depth), let cb = CVPixelBufferGetBaseAddress(confidence) else { return 0 }
+-        let ds = CVPixelBufferGetBytesPerRow(depth), cs = CVPixelBufferGetBytesPerRow(confidence)
+-        var valid = 0
+-        for y in 0..<h {
+-            let dRow = (db + y * ds).assumingMemoryBound(to: Float32.self)
+-            let cRow = (cb + y * cs).assumingMemoryBound(to: UInt8.self)
+-            for x in 0..<w {
+-                let d = dRow[x]
+-                if UInt32(cRow[x]) >= cfg.minConfidence && d > cfg.minDepth && d < cfg.maxDepth { valid += 1 }
+-            }
+-        }
+-        return Float(valid) / Float(max(1, w * h))
++        return true
+     }
+ 
+     private func sampleKeyframe(uniform: Bool) -> Keyframe {
+@@ -800,16 +902,11 @@
+ 
+     // MARK: - optimisation
+ 
+-    private func trainIteration(_ cfg: SLAMSettings, uniformSampling: Bool) {
+-        inflight.wait()
++    private func trainIteration(_ cfg: SLAMSettings, uniformSampling: Bool, allowDetail: Bool = true) {
+         settleDetail(wait: false)
+         let kf = sampleKeyframe(uniform: uniformSampling)
+         let n = map.count
+-        guard n > 0, let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else {
+-            inflight.signal()
+-            return
+-        }
+-        cb.label = "train"
++        guard n > 0, let cb = makeChainedCB("train"), let enc = cb.makeComputeCommandEncoder() else { return }
+         let slot = iteration % 4
+         applyCullSettings(cfg, to: raster)
+         let W = raster.width, H = raster.height
+@@ -851,7 +948,8 @@
+ 
+         // v5 detail seeds on this crop's render (one pass in flight at a time; counted by settleDetail)
+         var detailEncoded = false
+-        if let c = crop, let target = cropTarget, cfg.detailSeeds, detailCB == nil, n < map.capacity,
++        if let c = crop, let target = cropTarget, cfg.detailSeeds, detailCB == nil, allowDetail,
++           pendingResolve == nil, n < map.capacity,
+            (kf.hrCrops + 1) % max(1, cfg.detailEvery) == 0 {
+             encodeDetail(enc, cfg, kf: kf, pose: pose, K: c.K, target: target, gain: gain, offset: offset, count: n)
+             detailEncoded = true
+@@ -874,8 +972,8 @@
+                                      mask: mask, texParams: map.currentTex, texM: map.currentTexM, texV: map.currentTexV)
+         enc.endEncoding()
+ 
+-        let sem = inflight
+         let box = statsBox
++        let lastDone = lastTrainCompletion
+         let rasterRef = raster
+         let committed = CACurrentMediaTime()
+         let poseBuf = posePartials
+@@ -925,7 +1023,10 @@
+                     }
+                 }
+                 let gpuMs = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
+-                let wallMs = (CACurrentMediaTime() - committed) * 1000
++                // v8.1: with two buffers queued, count only the time since the previous one finished
++                let done = CACurrentMediaTime()
++                let wallMs = (done - max(committed, lastDone.get())) * 1000
++                lastDone.set(done)
+                 let inst = rasterRef.lastInstanceCount
+                 let t = (mask == nil && cropOrigin == nil) ? rasterRef.lossTotals(slot: slot) : nil
+                 box.update { s in
+@@ -955,10 +1056,8 @@
+             } else {
+                 print("Training command buffer failed: \(String(describing: buffer.error))")
+             }
+-            sem.signal()
+         }
+-        cb.commit()
+-        lastCommitted = cb
++        commitChained(cb)
+         if detailEncoded { detailCB = cb }
+         iteration += 1
+         kf.iterations += 1
+@@ -1087,23 +1186,16 @@
+         return off == 0 ? nil : mask
+     }
+ 
++    /// v8.1: TSDF carve, floater carve, prune flags, scan and compaction in ONE command buffer (memory barriers
++    /// where a stage rewrites the untracked parameters), previously four buffers with a CPU wait after each.
++    /// The buffer swap happens on resolve. step() calls this only with nothing else pending, so map.count is exact.
+     private func prune(_ cfg: SLAMSettings) {
+-        waitForInflight()
+-        let tsdfCarved = tsdfCarve(cfg)
+-        if tsdfCarved > 0 {
+-            tsdfCarvedTotal += tsdfCarved
+-            let total = tsdfCarvedTotal
+-            statsBox.update { $0.tsdfCarved = total }
+-        }
+-        let carved = carveFloaters(cfg)
+-        if carved > 0 {
+-            carvedTotal += carved
+-            let total = carvedTotal
+-            statsBox.update { $0.carved = total }
+-        }
+         let n = map.count
+-        guard n > 0, let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return }
+-        cb.label = "prune"
++        guard n > 0, let cb = makeChainedCB("prune"), let enc = cb.makeComputeCommandEncoder() else { return }
++        let tsdfCarving = encodeTSDFCarve(enc, cfg, count: n)
++        if tsdfCarving { enc.memoryBarrier(scope: .buffers) }
++        let carving = encodeCarveFloaters(enc, cfg, count: n)
++        if carving { enc.memoryBarrier(scope: .buffers) }
+         var pp = PruneParams()
+         pp.numGaussians = UInt32(n)
+         pp.minOpacity = cfg.pruneMinOpacity
+@@ -1134,10 +1226,37 @@
+         enc.setBuffer(map.texV[other], offset: 0, index: 14)
+         enc.dispatch1D(compactPSO, count: n)
+         enc.endEncoding()
+-        cb.commit()
+-        cb.waitUntilCompleted()
+-        let kept = Int(raster.counts.contents().load(fromByteOffset: Int(SP_COUNT_KEEP) * 4, as: UInt32.self))
+-        if cb.status == .completed && kept <= n {
++        encodeCountsSnapshot(cb)
++        pendingResolve = PendingResolve(cb: cb, blocksTraining: true, isIngest: false) { [unowned self] cb in
++            self.finishPrune(cb, cfg: cfg, previousCount: n, tsdfCarving: tsdfCarving, carving: carving)
++        }
++        commitChained(cb)
++    }
++
++    private func finishPrune(_ cb: MTLCommandBuffer, cfg: SLAMSettings, previousCount n: Int,
++                             tsdfCarving: Bool, carving: Bool) {
++        guard cb.status == .completed else {
++            print("Prune command buffer failed: \(String(describing: cb.error))")
++            return
++        }
++        if tsdfCarving {
++            // whole prune pass now (carving + compaction share one buffer)
++            let ms = (cb.gpuEndTime - cb.gpuStartTime) * 1000
++            let carved = tsdf.carvedLast        // nothing else touches the TSDF while a prune is pending
++            tsdfCarvedTotal += carved
++            let total = tsdfCarvedTotal
++            statsBox.update { $0.tsdfCarveMs = ms; $0.tsdfCarved = total }
++        }
++        if carving {
++            let carved = resolvedCount(SP_COUNT_CARVED)
++            if carved > 0 {
++                carvedTotal += carved
++                let total = carvedTotal
++                statsBox.update { $0.carved = total }
++            }
++        }
++        let kept = resolvedCount(SP_COUNT_KEEP)
++        if kept <= n {
+             map.swapAfterCompaction(newCount: kept)
+             rebuildVoxels(voxelMin: max(0.001, cfg.voxelMin))
+         }
+@@ -1155,12 +1274,12 @@
+ 
+     /// Removes Gaussians that several keyframes' LiDAR shows to be floating in free space (ghosts of
+     /// people who moved, seeds on depth-edge "flying pixels", duplicated layers). Runs before each prune
+-    /// on the 8 newest + 8 random keyframes; returns the number removed. Caller has waited for in-flight work.
+-    private func carveFloaters(_ cfg: SLAMSettings) -> Int {
+-        let n = map.count
++    /// on the 8 newest + 8 random keyframes. v8.1: encoded into the prune command buffer; returns whether encoded
++    /// (the number removed is read from SP_COUNT_CARVED on resolve).
++    private func encodeCarveFloaters(_ enc: MTLComputeCommandEncoder, _ cfg: SLAMSettings, count n: Int) -> Bool {
+         let maxViews = Int(SP_CARVE_VIEWS)
+         let want = min(max(cfg.carveViews, 2), maxViews)
+-        guard cfg.carveFloaters, n > 0, keyframes.count >= 2 else { return 0 }
++        guard cfg.carveFloaters, n > 0, keyframes.count >= 2 else { return false }
+         let newest = min(keyframes.count, max(1, want / 2))
+         var views = Array(keyframes.suffix(newest))
+         var pool = Array(keyframes.dropLast(newest))
+@@ -1183,9 +1302,7 @@
+         cp.marginRel = cfg.carveMarginRel
+         cp.minViolations = UInt32(max(1, cfg.carveMinViolations))
+         cp.supportRatio = cfg.carveSupportRatio
+-        guard let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return 0 }
+-        cb.label = "carve floaters"
+-        raster.counts.contents().storeBytes(of: UInt32(0), toByteOffset: Int(SP_COUNT_CARVED) * 4, as: UInt32.self)
++        ctx.encodeFill(enc, buffer: raster.counts, offset: Int(SP_COUNT_CARVED) * 4, value: 0, count: 1)
+         var textures: [MTLTexture?] = views.map { $0.depth }
+         while textures.count < maxViews { textures.append(views[0].depth) }
+         enc.setBuffer(map.currentParams, offset: 0, index: 0)
+@@ -1193,11 +1310,7 @@
+         enc.setBuffer(raster.counts, offset: 0, index: 2)
+         enc.setTextures(textures, range: 0..<maxViews)
+         enc.dispatch1D(carvePSO, count: n)
+-        enc.endEncoding()
+-        cb.commit()
+-        cb.waitUntilCompleted()     // own command buffer: params are untracked, prune reads them next
+-        guard cb.status == .completed else { return 0 }
+-        return Int(raster.counts.contents().load(fromByteOffset: Int(SP_COUNT_CARVED) * 4, as: UInt32.self))
++        return true
+     }
+ 
+     // MARK: - loop closure (ARKit anchor refinement)
+@@ -1231,24 +1344,22 @@
+             corrections[id] = c
+             active += 1
+         }
+-        if active > 0 { settleDetail(wait: true) }       // v5: count Gaussians a detail pass may still be appending
+         let n = map.count
+         guard active > 0, n > 0,
+               let buf = ctx.device.makeBuffer(bytes: corrections,
+                                               length: corrections.count * MemoryLayout<KFCorrection>.stride,
+                                               options: .storageModeShared) else { return }
+-        // The parameter buffers are untracked: make sure no Adam step races with the correction.
+-        waitForInflight()
+-        guard let cb = ctx.trainQueue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else { return }
+-        cb.label = "anchor corrections"
++        // v8.1: the parameter buffers are untracked; the timeline runs this after the queued Adam steps and before
++        // the next ones, so nothing waits here. step() applies corrections only when map.count is exact (no
++        // keyframe, prune or detail append in flight), which also leaves the TSDF idle for tsdf.reset() below.
++        guard let cb = makeChainedCB("anchor corrections"), let enc = cb.makeComputeCommandEncoder() else { return }
+         enc.setBuffer(map.currentParams, offset: 0, index: 0)
+         enc.setBuffer(buf, offset: 0, index: 1)
+         enc.setValue(UInt32(n), index: 2)
+         enc.setValue(UInt32(slots), index: 3)
+         enc.dispatch1D(correctionPSO, count: n)
+         enc.endEncoding()
+-        cb.commit()
+-        cb.waitUntilCompleted()
++        commitChained(cb)
+         correctionCount += active
+         let total = correctionCount
+         statsBox.update { $0.corrections = total }
+@@ -1265,6 +1376,8 @@
+ 
+     private func performReset() {
+         waitForInflight()
++        pruneDue = false
++        for k in keyframes { kfTextures.recycle(k) }
+         keyframes.removeAll()
+         keyframeById.removeAll()
+         kfTransforms.removeAll()
+@@ -1275,6 +1388,7 @@
+         rateWindowStart = 0
+         rateWindowCount = 0
+         liveTrainingBudget = LiveTrainingBudget()
++        displayLate.set(0)
+         correctionCount = 0
+         carvedTotal = 0
+         verifyViews.removeAll()
+@@ -1295,7 +1409,7 @@
+                                         capacity: map.capacity, maxInstances: cfg.effectiveMaxTrainInstances)
+             previewBox.set((raster.preview, Float(raster.width) / Float(raster.height)))
+         }
+-        clearVoxels(wait: true)
++        clearVoxels(wait: false)        // v8.1: ordered before the next keyframe by the timeline
+         let previous = statsBox.get()
+         var fresh = TrainerStats()
+         fresh.instanceCapacity = cfg.effectiveMaxTrainInstances
+--- a/SplatSLAM/Engine/Settings.swift
++++ b/SplatSLAM/Engine/Settings.swift
+@@ -158,6 +158,7 @@
+     var exposureComp = false
+     var maxItersPerSecond: Double = 150         // sparse iterations are ~4x cheaper; the GPU budget limits first
+     var gpuBudget: Double = 0.5                 // share of remaining GPU time for online training after display/capture
++    var liveMaxInflight = 2                     // v8.1: trainer command buffers queued while scanning (1 = v8.0 behaviour)
+     var refineWhenPaused = false                 // keep optimising all keyframes after "暂停"
+     var gpuBudgetPaused: Double = 0.9
+     var pruneInterval = 200
+@@ -237,6 +238,100 @@
+ }
+ 
+ /// A keyframe kept for training: colour + depth at training resolution and its pose.
++/// v8.1: keyframe textures (training colour/depth, HR luma/chroma) are recycled when a keyframe is evicted or
++/// leaves the HR ring, instead of a fresh allocation per keyframe; new ones come from an MTLHeap sized for the
++/// HR ring (the copies that churn on every keyframe once it is full), then from the device. A recycled texture
++/// may still be read by a queued training command buffer: the trainer's GPU timeline runs the next writer
++/// (a keyframe ingest) only after it. Trainer thread only.
++final class KeyframeTexturePool {
++    private struct Key: Hashable {
++        let format: UInt
++        let width: Int
++        let height: Int
++    }
++    struct Stats {
++        var heap = 0, device = 0, reused = 0
++    }
++    private let device: MTLDevice
++    private let heap: MTLHeap?
++    private var free: [Key: [MTLTexture]] = [:]
++    private let maxFreePerKey = 8
++    private(set) var stats = Stats()
++
++    init(device: MTLDevice, cfg: SLAMSettings) {
++        self.device = device
++        var bytes = 0
++        if cfg.hrTraining {
++            let (hw, hh) = cfg.hrSize
++            let pair = KeyframeTexturePool.heapBytes(device, .r8Unorm, hw, hh) +
++                       KeyframeTexturePool.heapBytes(device, .rg8Unorm, hw / 2, hh / 2)
++            // the ring plus slack, capped at 64 copies (~64 MB) so a large hrMaxKeyframes does not pin memory upfront
++            bytes += pair * min(64, max(1, cfg.hrMaxKeyframes) + 2)
++        }
++        if bytes > 0 {
++            let hd = MTLHeapDescriptor()
++            hd.storageMode = .private
++            hd.hazardTrackingMode = .tracked
++            hd.size = bytes
++            heap = device.makeHeap(descriptor: hd)
++            heap?.label = "keyframes.heap"
++        } else {
++            heap = nil
++        }
++    }
++
++    private static func descriptor(_ format: MTLPixelFormat, _ w: Int, _ h: Int) -> MTLTextureDescriptor {
++        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
++        d.usage = [.shaderRead, .shaderWrite]
++        d.storageMode = .private
++        return d
++    }
++
++    private static func heapBytes(_ device: MTLDevice, _ format: MTLPixelFormat, _ w: Int, _ h: Int) -> Int {
++        let sa = device.heapTextureSizeAndAlign(descriptor: descriptor(format, w, h))
++        let align = max(1, sa.align)
++        return (sa.size + align - 1) / align * align
++    }
++
++    func make(_ format: MTLPixelFormat, width: Int, height: Int, label: String) -> MTLTexture {
++        let key = Key(format: format.rawValue, width: width, height: height)
++        if let t = free[key]?.popLast() {
++            t.label = label
++            stats.reused += 1
++            return t
++        }
++        let d = KeyframeTexturePool.descriptor(format, width, height)
++        if let t = heap?.makeTexture(descriptor: d) {
++            t.label = label
++            stats.heap += 1
++            return t
++        }
++        guard let t = device.makeTexture(descriptor: d) else { fatalError("Could not allocate texture \(label)") }
++        t.label = label
++        stats.device += 1
++        return t
++    }
++
++    func recycle(_ texture: MTLTexture?) {
++        guard let t = texture else { return }
++        let key = Key(format: t.pixelFormat.rawValue, width: t.width, height: t.height)
++        var list = free[key, default: []]
++        guard list.count < maxFreePerKey else { return }        // released: its memory (or heap range) is freed
++        list.append(t)
++        free[key] = list
++    }
++
++    /// All textures of an evicted keyframe. The caller drops the keyframe right after.
++    func recycle(_ kf: Keyframe) {
++        recycle(kf.color)
++        recycle(kf.depth)
++        recycle(kf.hrY)
++        recycle(kf.hrC)
++        kf.hrY = nil
++        kf.hrC = nil
++    }
++}
++
+ final class Keyframe {
+     let id: Int
+     let color: MTLTexture       // rgba8Unorm, training resolution
+--- a/SplatSLAM/Shaders/MapOps.metal
++++ b/SplatSLAM/Shaders/MapOps.metal
+@@ -646,6 +646,22 @@
+     outDepth.write(float4(ok ? d : 0.0f, 0.0f, 0.0f, 0.0f), gid);
+ }
+ 
++// v8.1: share of usable LiDAR pixels, counted on the GPU inside the keyframe's command buffer (replaces a
++// CPU loop over the locked depth/confidence buffers). Same test as lidar_filter_copy. One atomic per SIMD-group.
++kernel void lidar_valid_count(texture2d<float, access::read> depthMap [[texture(0)]],
++                              texture2d<uint, access::read> confMap   [[texture(1)]],
++                              device atomic_uint* counts               [[buffer(0)]],
++                              constant LidarFilterParams& lp          [[buffer(1)]],
++                              uint2 gid [[thread_position_in_grid]])
++{
++    if (gid.x >= lp.size.x || gid.y >= lp.size.y) return;
++    float d = depthMap.read(gid).r;
++    uint c = confMap.read(gid).r;
++    uint ok = (d > lp.minDepth && d < lp.maxDepth && c >= lp.minConfidence) ? 1u : 0u;
++    uint total = simd_sum(ok);
++    if (simd_is_first() && total > 0u) atomic_fetch_add_explicit(&counts[SP_COUNT_LIDAR_VALID], total, memory_order_relaxed);
++}
++
+ // LiDAR free-space carving. For each Gaussian, over up to SP_CARVE_VIEWS keyframes: count the views in
+ // which its centre lies clearly in front of the LiDAR surface (min over a 3x3 neighbourhood, so silhouettes
+ // count as surface) and the views in which it lies on it. Floaters (free space in several views, rarely on
+--- a/SplatSLAM/Shaders/ShaderTypes.h
++++ b/SplatSLAM/Shaders/ShaderTypes.h
+@@ -40,6 +40,7 @@
+ #define SP_COUNT_DETAIL_REJECT 8  // v5.1: detail candidates contradicted by other keyframes' HR photos
+ #define SP_COUNT_DETAIL_NOVIEW 9  // v5.1: detail candidates no other HR keyframe could check (deferred)
+ #define SP_COUNT_LEARNED       10 // cross-view-confirmed learned edge seeds actually appended
++#define SP_COUNT_LIDAR_VALID   11 // v8.1: LiDAR pixels with enough confidence inside the depth range (ingest)
+ #define SP_COUNT_SLOTS         12
+ 
+ // Loss statistics: one partial record of SP_LOSS_STRIDE floats per 16x16 tile (summed on CPU)

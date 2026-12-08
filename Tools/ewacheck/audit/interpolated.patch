@@ -1,0 +1,87 @@
+--- Display.metal
++++ Before.metal
+@@ -104,9 +104,10 @@
+ 
+ struct SplatVertexOut {
+     float4 position [[position]];
+-    float4 h0       [[flat]];
+-    float4 h1       [[flat]];
+-    float4 h2       [[flat]];
++    float3 rayPlane;
++    float2 fromCenter;
++    float4 depthCutoff [[flat]];
++    float opacity      [[flat]];
+     float4 color    [[flat]];
+     uint   surfelId [[flat]];
+ };
+@@ -114,7 +115,8 @@
+ vertex SplatVertexOut splat_vertex(uint vid                          [[vertex_id]],
+                                    uint iid                          [[instance_id]],
+                                    device const DisplaySplat* splats [[buffer(0)]],
+-                                   device const uint* order          [[buffer(1)]])
++                                   device const uint* order          [[buffer(1)]],
++                                   constant float2& targetSize       [[buffer(2)]])
+ {
+     DisplaySplat s = splats[order[iid]];
+     float cx = ((vid & 1u) != 0u) ? 1.0f : -1.0f;
+@@ -122,9 +124,17 @@
+     SplatVertexOut o;
+     o.position = float4(s.bbox.x + cx * s.bbox.z,
+                         s.bbox.y + cy * s.bbox.w, 0.0f, 1.0f);
+-    o.h0 = s.h0;
+-    o.h1 = s.h1;
+-    o.h2 = s.h2;
++    float px = (o.position.x + 1.0f) * 0.5f * targetSize.x - 0.5f;
++    float py = (1.0f - o.position.y) * 0.5f * targetSize.y - 0.5f;
++    float3 row2 = float3(s.h2.x, s.h2.y, s.h2.z);
++    float3 rayX = px * row2 - float3(s.h0.x, s.h0.y, s.h0.z);
++    float3 rayY = py * row2 - float3(s.h1.x, s.h1.y, s.h1.z);
++    // The quadratic screen-x * screen-y term cancels in the cross product.
++    // All vertices have w=1, so interpolation gives the per-pixel ray-plane intersection.
++    o.rayPlane = cross(rayX, rayY);
++    o.fromCenter = float2(px - s.h0.z / s.h2.z, py - s.h1.z / s.h2.z);
++    o.depthCutoff = float4(s.h2.x, s.h2.y, s.h2.z, s.h1.w);
++    o.opacity = s.h2.w;
+     o.color = s.color;
+     o.surfelId = s.surfelIndex;
+     return o;
+@@ -134,26 +144,10 @@
+                                constant DisplayFragParams& fp  [[buffer(0)]],
+                                device const float* texParams   [[buffer(1)]])
+ {
+-    float pxf = in.position.x - 0.5f;
+-    float pyf = in.position.y - 0.5f;
+-    float4 h0 = in.h0;
+-    float4 h1 = in.h1;
+-    float4 h2 = in.h2;
+-    float op = h2.w;
+-    float invZ = 1.0f / h2.z;
+-    float mx = h0.z * invZ;
+-    float my = h1.z * invZ;
+-    float dxS = pxf - mx;
+-    float dyS = pyf - my;
+-    float dScr2 = (dxS * dxS + dyS * dyS) * SP_LP_INV_VAR;
+-
+-    // Near a grazing ray, interpolated corner cross products can lose the local texture coordinates.
+-    float3 a = float3(pxf * h2.x - h0.x, pxf * h2.y - h0.y, pxf * h2.z - h0.z);
+-    float3 bv = float3(pyf * h2.x - h1.x, pyf * h2.y - h1.y, pyf * h2.z - h1.z);
+-    float ku = a.y * bv.z - a.z * bv.y;
+-    float kv = a.z * bv.x - a.x * bv.z;
+-    float kw = a.x * bv.y - a.y * bv.x;
+-
++    float dScr2 = dot(in.fromCenter, in.fromCenter) * SP_LP_INV_VAR;
++    float ku = in.rayPlane.x, kv = in.rayPlane.y, kw = in.rayPlane.z;
++    float4 h2 = in.depthCutoff;
++    float op = in.opacity;
+     float u = 0.0f, v = 0.0f, zHit = h2.z;
+     float dObj2 = 1.0e20f;
+     if (fabs(kw) > 1.0e-7f) {
+@@ -166,7 +160,7 @@
+ 
+     bool useObj = (dObj2 <= dScr2);
+     float rho = useObj ? dObj2 : dScr2;
+-    if (rho > h1.w) discard_fragment();
++    if (rho > in.depthCutoff.w) discard_fragment();
+     float alpha = min(0.99f, op * exp(-0.5f * rho));
+     if (alpha < (1.0f / 255.0f)) discard_fragment();
+ 

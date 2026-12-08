@@ -1,0 +1,308 @@
+{
+  "redwood": {
+    "live": {
+      "old": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 23.721525192260742,
+          "rgb_mae_8bit": 11.083762168884277,
+          "chroma_bias_8bit": -1.9742704629898071,
+          "excess_chroma_over_10_pct": 6.990375974614349,
+          "any_channel_at_99_5pct": 0.7823016373148186
+        },
+        "stable_opaque_inside": {
+          "pixels": 234811,
+          "psnr_db": 24.61621856689453,
+          "rgb_mae_8bit": 10.300239562988281,
+          "chroma_bias_8bit": -1.7329097986221313,
+          "excess_chroma_over_10_pct": 6.900017460851493,
+          "any_channel_at_99_5pct": 0.7870159404797902
+        }
+      },
+      "current": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 24.065185546875,
+          "rgb_mae_8bit": 10.464259147644043,
+          "chroma_bias_8bit": -1.938843846321106,
+          "excess_chroma_over_10_pct": 6.119701845381698,
+          "any_channel_at_99_5pct": 1.0142328186350364
+        },
+        "stable_opaque_inside": {
+          "pixels": 234811,
+          "psnr_db": 25.051712036132812,
+          "rgb_mae_8bit": 9.651375770568848,
+          "chroma_bias_8bit": -1.6931047439575195,
+          "excess_chroma_over_10_pct": 5.984813317945071,
+          "any_channel_at_99_5pct": 1.019543377439728
+        }
+      }
+    },
+    "detail": {
+      "old": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 22.64136505126953,
+          "rgb_mae_8bit": 11.44791316986084,
+          "chroma_bias_8bit": -2.754047393798828,
+          "excess_chroma_over_10_pct": 1.848737615732541,
+          "any_channel_at_99_5pct": 1.028029368006175
+        },
+        "stable_opaque_inside": {
+          "pixels": 232757,
+          "psnr_db": 25.91426658630371,
+          "rgb_mae_8bit": 9.040423393249512,
+          "chroma_bias_8bit": -2.3046793937683105,
+          "excess_chroma_over_10_pct": 1.7430195439879357,
+          "any_channel_at_99_5pct": 1.1797711776659778
+        }
+      },
+      "current": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 22.667245864868164,
+          "rgb_mae_8bit": 11.418057441711426,
+          "chroma_bias_8bit": -2.747983455657959,
+          "excess_chroma_over_10_pct": 1.821890276415731,
+          "any_channel_at_99_5pct": 1.0269107288679744
+        },
+        "stable_opaque_inside": {
+          "pixels": 232757,
+          "psnr_db": 25.935291290283203,
+          "rgb_mae_8bit": 9.02641487121582,
+          "chroma_bias_8bit": -2.299687147140503,
+          "excess_chroma_over_10_pct": 1.726263871763255,
+          "any_channel_at_99_5pct": 1.1784822798025407
+        }
+      }
+    }
+  },
+  "tum": {
+    "live": {
+      "old": {
+        "depth_valid": {
+          "pixels": 244655,
+          "psnr_db": 21.463491439819336,
+          "rgb_mae_8bit": 13.525431632995605,
+          "chroma_bias_8bit": -4.085963726043701,
+          "excess_chroma_over_10_pct": 5.067135353865647,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "stable_opaque_inside": {
+          "pixels": 210273,
+          "psnr_db": 23.386940002441406,
+          "rgb_mae_8bit": 11.347222328186035,
+          "chroma_bias_8bit": -3.9522335529327393,
+          "excess_chroma_over_10_pct": 3.825503036528703,
+          "any_channel_at_99_5pct": 0.0
+        }
+      },
+      "current": {
+        "depth_valid": {
+          "pixels": 244655,
+          "psnr_db": 22.00432014465332,
+          "rgb_mae_8bit": 12.665506362915039,
+          "chroma_bias_8bit": -3.890308380126953,
+          "excess_chroma_over_10_pct": 4.452392144039566,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "stable_opaque_inside": {
+          "pixels": 210273,
+          "psnr_db": 24.028961181640625,
+          "rgb_mae_8bit": 10.598320007324219,
+          "chroma_bias_8bit": -3.7054646015167236,
+          "excess_chroma_over_10_pct": 3.303324725475929,
+          "any_channel_at_99_5pct": 0.0
+        }
+      }
+    },
+    "detail": {
+      "old": {
+        "depth_valid": {
+          "pixels": 244655,
+          "psnr_db": 21.54253387451172,
+          "rgb_mae_8bit": 13.468226432800293,
+          "chroma_bias_8bit": -4.406496047973633,
+          "excess_chroma_over_10_pct": 2.4552941897774416,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "stable_opaque_inside": {
+          "pixels": 204036,
+          "psnr_db": 24.847490310668945,
+          "rgb_mae_8bit": 10.370329856872559,
+          "chroma_bias_8bit": -3.675448179244995,
+          "excess_chroma_over_10_pct": 1.4624870120959046,
+          "any_channel_at_99_5pct": 0.0
+        }
+      },
+      "current": {
+        "depth_valid": {
+          "pixels": 244655,
+          "psnr_db": 21.630207061767578,
+          "rgb_mae_8bit": 13.3556489944458,
+          "chroma_bias_8bit": -4.414621829986572,
+          "excess_chroma_over_10_pct": 2.3527007418609878,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "stable_opaque_inside": {
+          "pixels": 204036,
+          "psnr_db": 24.86174774169922,
+          "rgb_mae_8bit": 10.355996131896973,
+          "chroma_bias_8bit": -3.6785948276519775,
+          "excess_chroma_over_10_pct": 1.437981532670705,
+          "any_channel_at_99_5pct": 0.0
+        }
+      }
+    }
+  },
+  "redwood-cropped": {
+    "live": {
+      "old": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 7.932868003845215,
+          "rgb_mae_8bit": 61.89417266845703,
+          "chroma_bias_8bit": -16.339557647705078,
+          "excess_chroma_over_10_pct": 4.396251813127603,
+          "any_channel_at_99_5pct": 0.7479967037433395
+        },
+        "stable_opaque_inside": {
+          "pixels": 157912,
+          "psnr_db": 24.174402236938477,
+          "rgb_mae_8bit": 10.505626678466797,
+          "chroma_bias_8bit": -1.0220797061920166,
+          "excess_chroma_over_10_pct": 6.2281523886721715,
+          "any_channel_at_99_5pct": 0.9422969755306753
+        },
+        "outside_input_fov": {
+          "pixels": 88194,
+          "psnr_db": 3.185795783996582,
+          "rgb_mae_8bit": 165.33013916015625,
+          "chroma_bias_8bit": -46.9836540222168,
+          "excess_chroma_over_10_pct": 0.2675918996757149,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "outside_input_fov_opaque": {
+          "pixels": 3500,
+          "psnr_db": 17.223114013671875,
+          "rgb_mae_8bit": 30.38023567199707,
+          "chroma_bias_8bit": -4.9361114501953125,
+          "excess_chroma_over_10_pct": 6.371428571428571,
+          "any_channel_at_99_5pct": 0.0
+        }
+      },
+      "current": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 7.938009262084961,
+          "rgb_mae_8bit": 61.49817657470703,
+          "chroma_bias_8bit": -16.291614532470703,
+          "excess_chroma_over_10_pct": 3.926423375083432,
+          "any_channel_at_99_5pct": 1.026537849155241
+        },
+        "stable_opaque_inside": {
+          "pixels": 157912,
+          "psnr_db": 24.527114868164062,
+          "rgb_mae_8bit": 9.873558044433594,
+          "chroma_bias_8bit": -0.9423938393592834,
+          "excess_chroma_over_10_pct": 5.510664167384366,
+          "any_channel_at_99_5pct": 1.3463194690713816
+        },
+        "outside_input_fov": {
+          "pixels": 88194,
+          "psnr_db": 3.1860506534576416,
+          "rgb_mae_8bit": 165.3258514404297,
+          "chroma_bias_8bit": -46.98384475708008,
+          "excess_chroma_over_10_pct": 0.2585209878223008,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "outside_input_fov_opaque": {
+          "pixels": 3500,
+          "psnr_db": 17.29317855834961,
+          "rgb_mae_8bit": 30.201148986816406,
+          "chroma_bias_8bit": -4.880632400512695,
+          "excess_chroma_over_10_pct": 6.085714285714286,
+          "any_channel_at_99_5pct": 0.0
+        }
+      }
+    },
+    "detail": {
+      "old": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 7.63316535949707,
+          "rgb_mae_8bit": 64.79752349853516,
+          "chroma_bias_8bit": -17.87725067138672,
+          "excess_chroma_over_10_pct": 1.445281766554927,
+          "any_channel_at_99_5pct": 0.9609110197141504
+        },
+        "stable_opaque_inside": {
+          "pixels": 154554,
+          "psnr_db": 25.889484405517578,
+          "rgb_mae_8bit": 8.67996883392334,
+          "chroma_bias_8bit": -1.398167610168457,
+          "excess_chroma_over_10_pct": 1.887366227985041,
+          "any_channel_at_99_5pct": 1.6602611385017534
+        },
+        "outside_input_fov": {
+          "pixels": 88194,
+          "psnr_db": 2.9011340141296387,
+          "rgb_mae_8bit": 174.16712951660156,
+          "chroma_bias_8bit": -49.849281311035156,
+          "excess_chroma_over_10_pct": 0.09070911853414064,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "outside_input_fov_opaque": {
+          "pixels": 824,
+          "psnr_db": 15.521024703979492,
+          "rgb_mae_8bit": 39.15375900268555,
+          "chroma_bias_8bit": -1.8275063037872314,
+          "excess_chroma_over_10_pct": 8.495145631067961,
+          "any_channel_at_99_5pct": 0.0
+        }
+      },
+      "current": {
+        "depth_valid": {
+          "pixels": 268183,
+          "psnr_db": 7.633742332458496,
+          "rgb_mae_8bit": 64.78024291992188,
+          "chroma_bias_8bit": -17.868492126464844,
+          "excess_chroma_over_10_pct": 1.4113497126961814,
+          "any_channel_at_99_5pct": 0.9672499748306194
+        },
+        "stable_opaque_inside": {
+          "pixels": 154554,
+          "psnr_db": 25.914703369140625,
+          "rgb_mae_8bit": 8.65977668762207,
+          "chroma_bias_8bit": -1.3840385675430298,
+          "excess_chroma_over_10_pct": 1.8517799604021896,
+          "any_channel_at_99_5pct": 1.6673783920183236
+        },
+        "outside_input_fov": {
+          "pixels": 88194,
+          "psnr_db": 2.9014837741851807,
+          "rgb_mae_8bit": 174.1599884033203,
+          "chroma_bias_8bit": -49.85029220581055,
+          "excess_chroma_over_10_pct": 0.08844139057078712,
+          "any_channel_at_99_5pct": 0.0
+        },
+        "outside_input_fov_opaque": {
+          "pixels": 824,
+          "psnr_db": 15.675209045410156,
+          "rgb_mae_8bit": 38.549560546875,
+          "chroma_bias_8bit": -1.788180947303772,
+          "excess_chroma_over_10_pct": 8.009708737864079,
+          "any_channel_at_99_5pct": 0.0
+        }
+      }
+    }
+  },
+  "_method": {
+    "reference": "Original 640\u00d7480 RGB photographs, floating-point premultiplied map over black.",
+    "redwood": "Four RGB-D seed frames 0, 1, 3, 4; evaluate unseen frame 2.",
+    "tum": "One seed frame and its source camera. This is same-view evaluation.",
+    "cropped": "Center 75% of each input width and height, rescaled with matched intrinsics; full held-out evaluation.",
+    "control": "Identical geometry, pose, depth order, alpha and grid; no online optimizer. Only per-seed base RGB and its residual reference change.",
+    "chroma": "Maximum minus minimum sRGB channel. Excess above reference by more than 10/255."
+  }
+}

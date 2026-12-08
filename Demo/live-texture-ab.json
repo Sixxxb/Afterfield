@@ -1,0 +1,201 @@
+{
+  "gpu": "Apple M4",
+  "render": "Production EWA and detailed Metal, premultiplied RGB over black. Color range 0\u20131. Identical map, pose and intrinsics. Source-ID tie break for image metrics.",
+  "coverage": "Valid reference depth (0.15, 4.5) m and alpha > 0.80 in both EWA and detailed + texture.",
+  "stable": "Covered pixels with 5x5 depth range < 0.03 + 0.02*depth metres.",
+  "edge": "Stable pixels where RGB reference Rec.709 luma Sobel magnitude /8 exceeds 0.052.",
+  "timing": "Native GPU sort. 10 warm-up frames, 32 timed. Sum of projection/sort and draw/composite command-buffer GPU execution. Excludes mapping, host delays and display vsync.",
+  "fixtures": {
+    "tum": {
+      "map_count": 41443,
+      "fraction_with_abs_texel_gt_0.0001": 0.9922302922085756,
+      "source": "Real TUM Kinect desk; one RGB-D seed frame"
+    },
+    "redwood": {
+      "map_count": 47053,
+      "fraction_with_abs_texel_gt_0.0001": 0.9685886128408391,
+      "source": "Synthetic Redwood living room; four RGB-D seed frames"
+    }
+  },
+  "frames": {
+    "tum-0": {
+      "view": "seed view",
+      "common_pixels": 215646,
+      "stable_pixels": 195342,
+      "edge_pixels": 14640,
+      "models": {
+        "ewa": {
+          "common_psnr_db": 24.0167236328125,
+          "stable_psnr_db": 25.070083618164062,
+          "edge_psnr_db": 18.61568832397461,
+          "edge_gradient_mae_8bit": 18.629498634677915,
+          "edge_gradient_ratio": 0.332471842245856
+        },
+        "detail_base": {
+          "common_psnr_db": 23.34436798095703,
+          "stable_psnr_db": 24.14498519897461,
+          "edge_psnr_db": 18.20143699645996,
+          "edge_gradient_mae_8bit": 18.286784014183667,
+          "edge_gradient_ratio": 0.34680731870434095
+        },
+        "detail_tex": {
+          "common_psnr_db": 24.66257095336914,
+          "stable_psnr_db": 25.64756202697754,
+          "edge_psnr_db": 20.509605407714844,
+          "edge_gradient_mae_8bit": 11.973597140572497,
+          "edge_gradient_ratio": 0.5799139621371046
+        },
+        "ewa_70": {
+          "common_psnr_db": 24.11086654663086,
+          "stable_psnr_db": 25.277116775512695,
+          "edge_psnr_db": 18.58942985534668,
+          "edge_gradient_mae_8bit": 19.113522214073804,
+          "edge_gradient_ratio": 0.31427849870831637
+        },
+        "detail_tex_70": {
+          "common_psnr_db": 24.5408992767334,
+          "stable_psnr_db": 25.49370765686035,
+          "edge_psnr_db": 20.098543167114258,
+          "edge_gradient_mae_8bit": 13.45722135949998,
+          "edge_gradient_ratio": 0.5221225977682156
+        }
+      }
+    },
+    "redwood-0": {
+      "view": "seed view",
+      "common_pixels": 254114,
+      "stable_pixels": 225994,
+      "edge_pixels": 11407,
+      "models": {
+        "ewa": {
+          "common_psnr_db": 24.359397888183594,
+          "stable_psnr_db": 25.12319564819336,
+          "edge_psnr_db": 19.42542266845703,
+          "edge_gradient_mae_8bit": 18.428160605690877,
+          "edge_gradient_ratio": 0.17736925046935512
+        },
+        "detail_base": {
+          "common_psnr_db": 23.6961669921875,
+          "stable_psnr_db": 24.3806095123291,
+          "edge_psnr_db": 19.86238670349121,
+          "edge_gradient_mae_8bit": 17.261925993894433,
+          "edge_gradient_ratio": 0.23018383994745306
+        },
+        "detail_tex": {
+          "common_psnr_db": 25.146137237548828,
+          "stable_psnr_db": 26.188758850097656,
+          "edge_psnr_db": 22.722795486450195,
+          "edge_gradient_mae_8bit": 11.978804475793888,
+          "edge_gradient_ratio": 0.4678218439609493
+        },
+        "ewa_70": {
+          "common_psnr_db": 24.355470657348633,
+          "stable_psnr_db": 25.125646591186523,
+          "edge_psnr_db": 19.31993865966797,
+          "edge_gradient_mae_8bit": 18.670271972357497,
+          "edge_gradient_ratio": 0.1659146956420089
+        },
+        "detail_tex_70": {
+          "common_psnr_db": 25.157913208007812,
+          "stable_psnr_db": 26.153064727783203,
+          "edge_psnr_db": 22.311141967773438,
+          "edge_gradient_mae_8bit": 13.072979307576517,
+          "edge_gradient_ratio": 0.4175876298095686
+        }
+      }
+    },
+    "redwood-2": {
+      "view": "held out",
+      "common_pixels": 259110,
+      "stable_pixels": 230650,
+      "edge_pixels": 11478,
+      "models": {
+        "ewa": {
+          "common_psnr_db": 24.42232894897461,
+          "stable_psnr_db": 25.205150604248047,
+          "edge_psnr_db": 19.4013729095459,
+          "edge_gradient_mae_8bit": 18.211735377917687,
+          "edge_gradient_ratio": 0.1817243993821005
+        },
+        "detail_base": {
+          "common_psnr_db": 23.72319221496582,
+          "stable_psnr_db": 24.51491928100586,
+          "edge_psnr_db": 19.912250518798828,
+          "edge_gradient_mae_8bit": 17.167049905150513,
+          "edge_gradient_ratio": 0.23050474995647321
+        },
+        "detail_tex": {
+          "common_psnr_db": 25.117488861083984,
+          "stable_psnr_db": 26.325597763061523,
+          "edge_psnr_db": 22.872770309448242,
+          "edge_gradient_mae_8bit": 12.046929369961058,
+          "edge_gradient_ratio": 0.4630324079945162
+        },
+        "ewa_70": {
+          "common_psnr_db": 24.421510696411133,
+          "stable_psnr_db": 25.209396362304688,
+          "edge_psnr_db": 19.280242919921875,
+          "edge_gradient_mae_8bit": 18.459234639247818,
+          "edge_gradient_ratio": 0.16998249893276327
+        },
+        "detail_tex_70": {
+          "common_psnr_db": 25.191333770751953,
+          "stable_psnr_db": 26.323192596435547,
+          "edge_psnr_db": 22.436349868774414,
+          "edge_gradient_mae_8bit": 13.088748631554827,
+          "edge_gradient_ratio": 0.41433318994052903
+        }
+      }
+    }
+  },
+  "timings_ms": {
+    "tum-0-ewa-640x480": {
+      "p50": 2.109416527673602,
+      "p90": 3.547125030308962
+    },
+    "tum-0-ewa-1280x960": {
+      "p50": 2.128500025719404,
+      "p90": 2.2284581791609526
+    },
+    "tum-0-detail_base-640x480": {
+      "p50": 1.429875148460269,
+      "p90": 1.5156667213886976
+    },
+    "tum-0-detail_base-1280x960": {
+      "p50": 3.305249847471714,
+      "p90": 3.7079998292028904
+    },
+    "tum-0-detail_tex-640x480": {
+      "p50": 1.9847918301820755,
+      "p90": 2.1249582059681416
+    },
+    "tum-0-detail_tex-1280x960": {
+      "p50": 4.674375057220459,
+      "p90": 5.760541884228587
+    },
+    "redwood-2-ewa-640x480": {
+      "p50": 3.6025834269821644,
+      "p90": 4.954374860972166
+    },
+    "redwood-2-ewa-1280x960": {
+      "p50": 5.465749884024262,
+      "p90": 6.820000009611249
+    },
+    "redwood-2-detail_base-640x480": {
+      "p50": 1.924291718751192,
+      "p90": 2.3980417754501104
+    },
+    "redwood-2-detail_base-1280x960": {
+      "p50": 4.846291849389672,
+      "p90": 5.1900832913815975
+    },
+    "redwood-2-detail_tex-640x480": {
+      "p50": 2.6409998536109924,
+      "p90": 2.8547083493322134
+    },
+    "redwood-2-detail_tex-1280x960": {
+      "p50": 6.961541716009378,
+      "p90": 7.991250138729811
+    }
+  }
+}

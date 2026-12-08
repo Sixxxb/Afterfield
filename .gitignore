@@ -1,0 +1,22 @@
+# Xcode
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# macOS
+.DS_Store
+
+# Large model weights (download separately, see Tools/depth-reference/Models/README.md)
+Tools/depth-reference/Models/*.mlpackage/
+Tools/depth-reference/Models/*.mlmodelc/
+
+# Tool outputs
+Tools/**/out/
+Tools/sim/splatsim
+*.o
+__pycache__/
+*.pyc
