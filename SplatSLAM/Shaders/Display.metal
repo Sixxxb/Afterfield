@@ -49,6 +49,23 @@ kernel void display_preprocess(device const GaussianParams* gaussians [[buffer(0
                                         W, cam.row0.w, cam.row1.w, cam.row2.w,
                                         cam.intrinsics.x, cam.intrinsics.y, cam.intrinsics.z, cam.intrinsics.w,
                                         cam.nearZ, cam.farZ);
+    if (cam.grazingCos > 0.0f && s.valid != 0.0f) {
+        // v8.2: an edge-on surfel collapses to a one-pixel line as long as the disk ("毛刺" in novel views).
+        // Fade it by |cos| between its normal and the viewing ray; real surfaces seen this flat are covered by
+        // their neighbours' footprints, which are just as compressed.
+        float qn = sm_quat_norm(g.rotation.x, g.rotation.y, g.rotation.z, g.rotation.w);
+        SMMat3 R = sm_quat_to_rot(g.rotation.x / qn, g.rotation.y / qn, g.rotation.z / qn, g.rotation.w / qn);
+        float3 nw = float3(R.m02, R.m12, R.m22);
+        float3 nc = float3(cam.row0.x * nw.x + cam.row0.y * nw.y + cam.row0.z * nw.z,
+                           cam.row1.x * nw.x + cam.row1.y * nw.y + cam.row1.z * nw.z,
+                           cam.row2.x * nw.x + cam.row2.y * nw.y + cam.row2.z * nw.z);
+        float3 pc = float3(cam.row0.x * g.posOpacity.x + cam.row0.y * g.posOpacity.y + cam.row0.z * g.posOpacity.z + cam.row0.w,
+                           cam.row1.x * g.posOpacity.x + cam.row1.y * g.posOpacity.y + cam.row1.z * g.posOpacity.z + cam.row1.w,
+                           cam.row2.x * g.posOpacity.x + cam.row2.y * g.posOpacity.y + cam.row2.z * g.posOpacity.z + cam.row2.w);
+        float c = fabs(dot(nc, pc)) / max(length(pc), 1.0e-6f);
+        float f = clamp((c - 0.25f * cam.grazingCos) / (0.75f * cam.grazingCos), 0.0f, 1.0f);
+        s.opacity *= f * f * (3.0f - 2.0f * f);
+    }
     bool visible = (s.valid != 0.0f) && (s.opacity >= (1.0f / 255.0f));
     DisplaySplat ds;
     ds.bbox = float4(0.0f);
@@ -242,17 +259,71 @@ struct SplatVertexOut {
 #endif
 };
 
+// v8.3 fitted quad: the projective image of the surfel's (+-k, +-k) square (which bounds the k-sigma disk the
+// fragment keeps), each edge pushed out so the quad also holds the screen low-pass circle (radius sqrt(k2 / LP)
+// around the projected centre) plus a pixel of margin. Same fragments survive as with the screen AABB, but a thin
+// or diagonal surfel no longer runs the ray-plane fragment over its whole bounding box. Falls back to the AABB
+// near the camera (strong perspective) or for degenerate (edge-on) quads.
+static inline bool sp_fitted_corner(DisplaySplat s, uint vid, float2 size, thread float2& ndc) {
+    if (!(s.bbox.z > 0.0f) || !(size.x > 0.0f)) return false;
+    float k = sqrt(max(s.h1.w, 0.0f));
+    float3 H0 = float3(s.h0.x, s.h0.y, s.h0.z), H1 = float3(s.h1.x, s.h1.y, s.h1.z), H2 = float3(s.h2.x, s.h2.y, s.h2.z);
+    if (!(H2.z > 0.0f) || !(k > 0.0f)) return false;
+    const float2 uv[4] = { float2(-1.0f, -1.0f), float2(1.0f, -1.0f), float2(1.0f, 1.0f), float2(-1.0f, 1.0f) };
+    float2 P[4];
+    for (uint j = 0u; j < 4u; ++j) {
+        float3 q = float3(k * uv[j].x, k * uv[j].y, 1.0f);
+        float z = dot(H2, q);
+        if (!(z > 0.25f * H2.z)) return false;
+        P[j] = float2(dot(H0, q), dot(H1, q)) / z;
+    }
+    float2 m = float2(H0.z, H1.z) / H2.z;
+    float r = sqrt(max(s.h1.w, 0.0f) / SP_LP_INV_VAR) + 1.0f;
+    float2 n[4];
+    float t[4];
+    for (uint j = 0u; j < 4u; ++j) {
+        float2 d = P[(j + 1u) & 3u] - P[j];
+        float len = length(d);
+        if (!(len > 1.0e-3f)) return false;
+        float2 nj = float2(d.y, -d.x) / len;
+        float dist = dot(nj, P[j] - m);
+        if (dist < 0.0f) { nj = -nj; dist = -dist; }
+        n[j] = nj;
+        t[j] = max(0.75f, r - dist);
+    }
+    for (uint j = 0u; j < 4u; ++j) {            // every invocation takes the same fallback decision
+        float2 a = n[(j + 3u) & 3u], b = n[j];
+        if (fabs(a.x * b.y - a.y * b.x) < 0.1f) return false;
+    }
+    // triangle-strip order (-,-), (+,-), (-,+), (+,+) -> polygon corners 0, 1, 3, 2
+    const uint corner[4] = { 0u, 1u, 3u, 2u };
+    uint c = corner[vid & 3u];
+    float2 a = n[(c + 3u) & 3u], b = n[c];
+    float ta = t[(c + 3u) & 3u], tb = t[c];
+    float det = a.x * b.y - a.y * b.x;
+    float2 x = float2(ta * b.y - tb * a.y, a.x * tb - b.x * ta) / det;
+    float2 p = P[c] + x;
+    ndc = float2(2.0f * (p.x + 0.5f) / size.x - 1.0f, 1.0f - 2.0f * (p.y + 0.5f) / size.y);
+    return true;
+}
+
 vertex SplatVertexOut splat_vertex(uint vid                          [[vertex_id]],
                                    uint iid                          [[instance_id]],
                                    device const DisplaySplat* splats [[buffer(0)]],
-                                   device const uint* order          [[buffer(1)]])
+                                   device const uint* order          [[buffer(1)]],
+                                   constant float2& targetSize       [[buffer(2)]])
 {
     DisplaySplat s = splats[order[iid]];
     float cx = ((vid & 1u) != 0u) ? 1.0f : -1.0f;
     float cy = ((vid & 2u) != 0u) ? 1.0f : -1.0f;
     SplatVertexOut o;
-    o.position = float4(s.bbox.x + cx * s.bbox.z,
-                        s.bbox.y + cy * s.bbox.w, 0.0f, 1.0f);
+    float2 fitted;
+    if (sp_fitted_corner(s, vid, targetSize, fitted)) {
+        o.position = float4(fitted.x, fitted.y, 0.0f, 1.0f);
+    } else {
+        o.position = float4(s.bbox.x + cx * s.bbox.z,
+                            s.bbox.y + cy * s.bbox.w, 0.0f, 1.0f);
+    }
     o.h0 = s.h0;
     o.h1 = s.h1;
     o.h2 = s.h2;
@@ -426,6 +497,39 @@ fragment float4 composite_fragment(CompositeVertexOut in                     [[s
     float ix = u.viewToImage0.x * vx + u.viewToImage0.y * vy + u.viewToImage0.z;
     float iy = u.viewToImage1.x * vx + u.viewToImage1.y * vy + u.viewToImage1.z;
     float2 iuv = float2(ix, iy);
+    if (u.portal.w > 0.5f && u.hasSplats != 0u &&
+        (mode == SP_MODE_CAMERA || mode == SP_MODE_SPLAT || mode == SP_MODE_BLEND)) {
+        // v8.5 portal: Gaussian world inside the boundary, live camera outside, a glowing cyan edge between.
+        // The splat target is rendered from the same ARKit pose and crop, so both layers line up.
+        float yp = camY.sample(lin, iuv).r;
+        float4 cp = camCbCr.sample(lin, iuv);
+        float3 camc = saturate(sp_ycbcr_to_rgb(yp, cp.x, cp.y));
+        float4 spc = splatTex.sample(lin, float2((ix - u.cropRect.x) / u.cropRect.z, (iy - u.cropRect.y) / u.cropRect.w));
+        // v8.6 style 3 (jungle rift): a misty teal canopy sky behind the procedural jungle
+        float3 voidColor = u.portal.w > 2.5f ? mix(float3(0.10f, 0.20f, 0.19f), float3(0.025f, 0.06f, 0.075f), saturate(1.2f - 1.6f * vy))
+                                             : float3(0.015f, 0.03f, 0.05f);
+        float3 world = float3(spc.x, spc.y, spc.z) + voidColor * (1.0f - spc.w);
+        float2 px = float2(vx * u.viewport.x, vy * u.viewport.y);
+        bool round = u.portal.w < 1.5f || u.portal.w > 2.5f;
+        float sd = round ? length(px - float2(u.portal.x * u.viewport.x, u.portal.y * u.viewport.y)) - u.portal.z
+                                       : px.y - u.portal.z;          // < 0 inside
+        float inside = saturate(0.5f - sd / 1.5f);
+        float3 c = mix(camc, world, inside);
+        // v8.5.1: thin pearl edge with a slow iridescent drift (ice blue <-> lavender <-> pale gold) around the rim
+        float lw = max(1.5f, 0.0012f * u.viewport.y);
+        float q = sd / lw;
+        float2 rel = px - float2(u.portal.x * u.viewport.x, u.portal.y * u.viewport.y);
+        float ang = round ? atan2(rel.y, rel.x) : px.x / max(u.viewport.x, 1.0f) * 6.2831853f;
+        float3 iceBlue = float3(0.72f, 0.86f, 1.0f), lavender = float3(0.86f, 0.78f, 1.0f), gold = float3(1.0f, 0.93f, 0.80f);
+        float h = 0.5f + 0.5f * sin(2.0f * ang + 0.004f * u.portal.z);
+        float3 tint = mix(mix(iceBlue, lavender, h), gold, 0.25f * (0.5f + 0.5f * sin(3.0f * ang - 0.006f * u.portal.z)));
+        float core = exp(-q * q);
+        float halo = 0.10f * exp(-fabs(sd) / (5.0f * lw));
+        c = mix(c, tint, 0.65f * core) + tint * halo;
+        // faint lens-like brightening just inside the rim
+        c += 0.05f * tint * inside * exp(-fabs(sd) / (18.0f * lw));
+        return float4(saturate(c), 1.0f);
+    }
     if (mode == SP_MODE_SPLAT || mode == SP_MODE_DEPTH) {
         if (u.hasSplats == 0u) return float4(0.0f, 0.0f, 0.0f, 1.0f);
         float2 loc = float2((ix - u.cropRect.x) / u.cropRect.z, (iy - u.cropRect.y) / u.cropRect.w);

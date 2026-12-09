@@ -50,6 +50,13 @@ struct EngineStats {
     var tsdfMaxBlocks = 0
     var tsdfOverflow = 0
     var keyframeGpuMs = 0.0
+    var tbmTried = 0                // v9 track-before-map (TrainerStats)
+    var tbmAccepted = 0
+    var tbmLastMs = 0.0
+    var tbmMeanMs = 0.0
+    var tbmMoveMm = 0.0
+    var loopTried = 0, loopAccepted = 0
+    var loopLastMs = 0.0, loopLastMm = 0.0, loopLastDeg = 0.0
     var tsdfCarveMs = 0.0
     var memoryMB = 0
     var thermal = ""
@@ -95,7 +102,59 @@ final class SLAMEngine: ObservableObject {
                 }
             }
             if mode.isFree && !oldValue.isFree { viewState.needsOrbitReset = true }
+            if oldValue != mode {
+                // v8.5 portal: switching from the camera to the Gaussian view opens it once from the centre
+                let cfg = settings.get()
+                if mode == .splat && (oldValue == .camera || oldValue == .scan || oldValue == .blend) &&
+                    cfg.portalReveal && !viewState.reduceMotion && stats.gaussians > 0 {
+                    viewState.portal = PortalReveal(kind: .auto, style: PortalStyle(rawValue: cfg.portalStyle) ?? .circle,
+                                                    center: SIMD2(0.5, 0.5), startedAt: CACurrentMediaTime())
+                } else {
+                    viewState.portal = nil
+                }
+                viewState.rift = nil
+            }
         }
+    }
+
+    // MARK: v8.5 reality <-> Gaussian portal (held finger in the camera / scan view)
+    var portalGestureAvailable: Bool { mode == .camera || mode == .scan || mode == .blend }
+
+    func beginPortal(at point: CGPoint, in size: CGSize) -> Bool {
+        let cfg = settings.get()
+        guard cfg.portalReveal, portalGestureAvailable, stats.gaussians > 0, size.width > 0, size.height > 0 else { return false }
+        viewState.portal = PortalReveal(kind: .held, style: PortalStyle(rawValue: cfg.portalStyle) ?? .circle,
+                                        center: SIMD2(Float(point.x / size.width), Float(point.y / size.height)),
+                                        startedAt: CACurrentMediaTime())
+        return true
+    }
+
+    func movePortal(to point: CGPoint, in size: CGSize) {
+        guard var portal = viewState.portal, portal.kind == .held, portal.releasedAt == nil,
+              size.width > 0, size.height > 0 else { return }
+        portal.center = SIMD2(Float(min(max(point.x / size.width, 0), 1)), Float(min(max(point.y / size.height, 0), 1)))
+        viewState.portal = portal
+    }
+
+    func endPortal() {
+        viewState.portal?.release(at: CACurrentMediaTime())
+    }
+
+    // MARK: v8.6 jungle rift (finger-drawn circle, pinch + release to step through)
+    var riftDrawAvailable: Bool { settings.get().jungleRift && portalGestureAvailable }
+    var riftActive: Bool { viewState.rift != nil }
+    var riftHint: String? { viewState.rift?.hint }
+
+    func openRift(center: CGPoint, radius: CGFloat, in size: CGSize) {
+        guard riftDrawAvailable, size.width > 0, size.height > 0 else { return }
+        viewState.portal = nil
+        viewState.rift = RiftPortal(center: SIMD2(Float(center.x / size.width), Float(center.y / size.height)),
+                                    radius: Float(radius / size.height), now: CACurrentMediaTime())
+    }
+
+    /// state: 0 began, 1 changed (cumulative scale), 2 ended, 3 cancelled
+    func riftPinch(_ state: Int, scale: CGFloat) {
+        viewState.rift?.pinch(state, scale: Float(scale), now: CACurrentMediaTime())
     }
     @Published private(set) var workspace: SceneWorkspace = .scene
     @Published private(set) var preparingEditor = false
@@ -196,6 +255,7 @@ final class SLAMEngine: ObservableObject {
                                    preview: { [weak trainer] in trainer?.preview },
                                    loadSink: trainer.displayLoad, lateSink: trainer.displayLate) {
             renderer = r
+            r.driftCorrection = trainer.driftForDisplay    // v9: render the map in its track-before-map frame
             view.delegate = r
         } else {
             errorMessage = "渲染管线创建失败"
@@ -323,7 +383,17 @@ final class SLAMEngine: ObservableObject {
         let changedDepth = currentSettings.useSmoothedDepth != newValue.useSmoothedDepth
         settings.set(newValue)
         currentSettings = newValue
-        if changedDepth && activeScene { ar?.depthPreferenceChanged() }
+        if changedDepth && activeScene {
+            ar?.depthPreferenceChanged()
+            // v8.4: re-running the session hands the capture device back to auto exposure; re-lock it while mapping
+            if isMapping && newValue.lockExposure {
+                let maxMs = newValue.maxExposureMs
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                    guard let self, self.isMapping else { return }
+                    self.ar?.setExposureLocked(true, maxExposureMs: maxMs)
+                }
+            }
+        }
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
@@ -503,7 +573,9 @@ final class SLAMEngine: ObservableObject {
     private var spatialCamera: CameraPose? {
         if mode == .free, !viewState.needsOrbitReset { return viewState.orbit.pose }
         guard let frame = ar?.session.currentFrame else { return nil }
-        return CameraPose(arkitTransform: frame.camera.viewMatrix(for: .portrait).inverse)
+        // v9: spatial effects act on the map, which lives in the drift-corrected (track-before-map) frame
+        let drift = trainer?.driftForDisplay.get() ?? matrix_identity_float4x4
+        return CameraPose(arkitTransform: drift * frame.camera.viewMatrix(for: .portrait).inverse)
     }
 
     private func clearSpatialFX() {
@@ -562,10 +634,12 @@ final class SLAMEngine: ObservableObject {
             let uv = normalized.applying(frame.displayTransform(for: .portrait, viewportSize: size).inverted())
             let k = Intrinsics(arIntrinsics: frame.camera.intrinsics, resolution: frame.camera.imageResolution)
             let pixel = SIMD2(Float(uv.x) * Float(k.width) - 0.5, Float(uv.y) * Float(k.height) - 0.5)
-            let ray = SurfacePickRay(camera: CameraPose(arkitTransform: frame.camera.transform),
+            let drift = trainer?.driftForDisplay.get() ?? matrix_identity_float4x4    // v9: map frame
+            let ray = SurfacePickRay(camera: CameraPose(arkitTransform: drift * frame.camera.transform),
                                      intrinsics: k, pixel: pixel, radiusPixels: 0)
             let hit = SurfaceMeasurement.hit(frame: frame, point: point, size: size)
-            viewState.spatialFX.beginVortex(center: hit?.position ?? ray.origin + 1.2 * ray.direction,
+                .map { h -> SIMD3<Float> in let w = drift * SIMD4(h.position, 1); return SIMD3(w.x, w.y, w.z) }
+            viewState.spatialFX.beginVortex(center: hit ?? ray.origin + 1.2 * ray.direction,
                                             axis: ray.direction, at: now)
         } else if mode == .free, let ar {
             let k = viewState.orbit.intrinsics(width: max(1, Int(size.width.rounded())),
@@ -742,6 +816,16 @@ final class SLAMEngine: ObservableObject {
         s.tsdfMaxBlocks = t.tsdfMaxBlocks
         s.tsdfOverflow = t.tsdfOverflow
         s.keyframeGpuMs = t.keyframeGpuMs
+        s.tbmTried = t.tbmTried
+        s.tbmAccepted = t.tbmAccepted
+        s.tbmLastMs = t.tbmLastMs
+        s.tbmMeanMs = t.tbmMeanMs
+        s.tbmMoveMm = t.tbmMoveMm
+        s.loopTried = t.loopTried
+        s.loopAccepted = t.loopAccepted
+        s.loopLastMs = t.loopLastMs
+        s.loopLastMm = t.loopLastMm
+        s.loopLastDeg = t.loopLastDeg
         s.tsdfCarveMs = t.tsdfCarveMs
         s.psnrHR = t.psnrHR
         s.detailSeeds = t.detailSeeds

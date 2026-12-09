@@ -24,7 +24,10 @@ final class MetalContext {
         guard let device = MTLCreateSystemDefaultDevice() else { return nil }
         // SIMD-group reductions need Apple7 (A14) or newer — every LiDAR iPhone qualifies.
         guard device.supportsFamily(.apple7) else { return nil }
-        guard let library = device.makeDefaultLibrary(),
+        // v9: Tools/replay (macOS CLI) has no app bundle; it points AFTERFIELD_METALLIB at its metallib.
+        let libPath = ProcessInfo.processInfo.environment["AFTERFIELD_METALLIB"]
+        guard let library = libPath.flatMap({ try? device.makeLibrary(URL: URL(fileURLWithPath: $0)) })
+                ?? device.makeDefaultLibrary(),
               let trainQueue = device.makeCommandQueue(),
               let displayQueue = device.makeCommandQueue() else { return nil }
         self.device = device

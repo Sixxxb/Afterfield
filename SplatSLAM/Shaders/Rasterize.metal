@@ -100,6 +100,10 @@ kernel void render_forward(device const uint2* ranges           [[buffer(0)]],
         uint cnt = min(uint(SP_BATCH), total - b * SP_BATCH);
         for (uint j = 0u; j < cnt; ++j) {
             if (done) break;
+            if (cam.rowSkip != 0u) {                 // v9 Phase 2b: outside the surfel's row range (cheap, row-coherent)
+                half2 yr = as_type<half2>(shCol[j].w);
+                if (pyf < float(yr.x) || pyf > float(yr.y)) continue;
+            }
             float4 h0 = shH0[j];
             float4 h1 = shH1[j];
             float4 h2 = shH2[j];
@@ -183,6 +187,7 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
                             constant uchar* tileActive           [[buffer(11)]],
                             device const float* texParams        [[buffer(12)]],
                             device atomic_float* texGrad         [[buffer(13)]],
+                            device const GaussianParams* adamM   [[buffer(14)]],
                             uint2 tgid [[threadgroup_position_in_grid]],
                             uint2 ltid [[thread_position_in_threadgroup]],
                             uint tidx  [[thread_index_in_threadgroup]],
@@ -195,6 +200,7 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
     threadgroup float4 shCol[SP_BWD_BATCH];
     threadgroup uint   shInst[SP_BWD_BATCH];
     threadgroup uint   shGi[SP_BWD_BATCH];
+    threadgroup uint   shFrz[SP_BWD_BATCH];   // v9 Phase 2: 1 = frozen this iteration (blend only, no gradient)
     threadgroup uint   shMax[8];
     threadgroup float  partial[8 * SP_BWD_BATCH * SP_IGRAD_STRIDE];   // 9.98 KB
 
@@ -257,6 +263,8 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
             ProjectedSplat s = splats[gi];
             shInst[tidx] = u;
             shGi[tidx] = gi;
+            shFrz[tidx] = (cam.useFreeze != 0u &&
+                           sp_frozen_now(adamM[gi].scaleOwner.w, gi, cam.freezeIter, cam.freezeWakeMask)) ? 1u : 0u;
             shH0[tidx] = s.h0;
             shH1[tidx] = s.h1;
             shH2[tidx] = s.h2;
@@ -272,6 +280,20 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
             float4 h2 = shH2[j];
             float4 colBase = shCol[j];
             float op = h2.w;
+            bool frz = shFrz[j] != 0u;      // uniform over the threadgroup: no divergence in the simd_sums below
+            // v9 Phase 2b: this SIMD-group's two pixel rows lie outside the surfel's row range -> nothing to blend or
+            // differentiate here (every lane would get contrib = false). Uniform per SIMD-group; zero its partial.
+            if (cam.rowSkip != 0u) {
+                half2 yr = as_type<half2>(colBase.w);
+                float sgRow = float(tgid.y * SP_TILE + 2u * sg);
+                if (float(yr.y) < sgRow || float(yr.x) > sgRow + 1.0f) {
+                    if (lane == 0u) {
+                        uint base = (sg * SP_BWD_BATCH + j) * SP_IGRAD_STRIDE;
+                        for (uint k = 0u; k < uint(SP_IGRAD_STRIDE); ++k) partial[base + k] = 0.0f;
+                    }
+                    continue;
+                }
+            }
 
             bool contrib = inside && (idx < last);
             float invZ = 1.0f / h2.z;
@@ -325,9 +347,11 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
                 wRgbR = w * dP.x;
                 wRgbG = w * dP.y;
                 wRgbB = w * dP.z;
-                gR = wRgbR;
-                gG = wRgbG;
-                gBl = wRgbB;
+                if (!frz) {
+                    gR = wRgbR;
+                    gG = wRgbG;
+                    gBl = wRgbB;
+                }
 
                 float3 rgb = float3(colBase.x, colBase.y, colBase.z);
                 float gTexU = 0.0f, gTexV = 0.0f;
@@ -369,6 +393,14 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
                 lastAlpha = alpha;
                 lastR = rgb.x; lastG = rgb.y; lastB = rgb.z; lastDepth = zUse;
 
+              if (frz) {
+                // v9: still feed the distortion suffix the Gaussians in front of it need; skip its own gradient
+                if (lamDist > 0.0f) {
+                    float invZp1 = 1.0f / (zUse + 1.0f);
+                    float sv = zUse * invZp1;
+                    sufDistDot += w * max(0.0f, totalQ + totalA * sv * sv - 2.0f * totalS * sv);
+                }
+              } else {
                 float dLdAlpha = ((rgb.x - accR) * dP.x + (rgb.y - accG) * dP.y +
                                   (rgb.z - accB) * dP.z + (zUse - accD) * dP.w) * T - bgDot / (1.0f - alpha);
 
@@ -408,9 +440,10 @@ kernel void render_backward(device const uint2* ranges           [[buffer(0)]],
                     gH12 += gMy * invZ;
                     gH22 += gZ - (gMx * mx + gMy * my) * invZ;
                 }
+              }
             }
 
-            if (simd_any(contrib)) {
+            if (!frz && simd_any(contrib)) {
                 gH00 = simd_sum(gH00); gH01 = simd_sum(gH01); gH02 = simd_sum(gH02);
                 gH10 = simd_sum(gH10); gH11 = simd_sum(gH11); gH12 = simd_sum(gH12);
                 gH20 = simd_sum(gH20); gH21 = simd_sum(gH21); gH22 = simd_sum(gH22);

@@ -135,7 +135,9 @@ final class DatasetRecorder {
 
     /// Writes frames.json + the COLMAP model next to the recorded data and returns a zip of the folder.
     /// `transforms`: current ARKit camera transform per keyframe id (incl. anchor corrections).
-    func export(transforms: [Int: simd_float4x4], gaussians: [GaussianParams],
+    /// v9.2 `rawTransforms`: ARKit's own transform (anchor corrections only, no refinement / track-before-map /
+    /// loop closure), written as "arkitTransform" so the replay can start from what ARKit gave.
+    func export(transforms: [Int: simd_float4x4], rawTransforms: [Int: simd_float4x4] = [:], gaussians: [GaussianParams],
                 completion: @escaping (URL?) -> Void) {
         queue.async {        // serial: every pending keyframe has been written by now
             self.lock.lock()
@@ -158,9 +160,15 @@ final class DatasetRecorder {
                     for r in 0..<4 { for c in 0..<4 { m.append(T[c][r]) } }
                     // v5: per-frame intrinsics (ARKit's fx follows the autofocus, up to ~1.5 % between frames)
                     let Ke = e.intrinsics
-                    frames.append(["id": e.id, "timestamp": e.timestamp, "image": "images/\(e.name).jpg",
-                                   "depth": "depth/\(e.name).f32", "confidence": "conf/\(e.name).u8",
-                                   "transform": m, "intrinsics": [Ke.fx, Ke.fy, Ke.cx, Ke.cy]])
+                    var frame: [String: Any] = ["id": e.id, "timestamp": e.timestamp, "image": "images/\(e.name).jpg",
+                                                "depth": "depth/\(e.name).f32", "confidence": "conf/\(e.name).u8",
+                                                "transform": m, "intrinsics": [Ke.fx, Ke.fy, Ke.cx, Ke.cy]]
+                    if let R = rawTransforms[e.id] {
+                        var mr: [Float] = []
+                        for r in 0..<4 { for c in 0..<4 { mr.append(R[c][r]) } }
+                        frame["arkitTransform"] = mr
+                    }
+                    frames.append(frame)
                 }
                 let K = first.intrinsics
                 let meta: [String: Any] = [

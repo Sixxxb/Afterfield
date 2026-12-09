@@ -40,7 +40,7 @@ final class TrainingRasterizer {
     let dLdPixel: MTLBuffer
     let dLdT: MTLBuffer
     /// v7.0: per-surfel 4x4 residual texture gradient scratch buffer (48 floats per surfel)
-    let texGrad: MTLBuffer
+    private(set) var texGrad: MTLBuffer   // v8.3: sized for the map's texCapacity (setTextureCapacity)
     /// uint counters, see SP_COUNT_* (shared so the CPU can read them after completion)
     let counts: MTLBuffer
     /// 4 ring slots of per-tile loss statistics (shared, summed on the CPU)
@@ -52,6 +52,8 @@ final class TrainingRasterizer {
 
     /// per-tile safety cap for the blending loops (front-most instances only)
     var maxTileInstances = 8192
+    /// v9 Phase 2b: skip SIMD-groups (two pixel rows) outside each surfel's row range in forward / backward
+    var rowSkip = true
 
     // occlusion culling parameters (set by the trainer from the settings)
     var cullMinValidFraction: Float = 0.9
@@ -77,7 +79,7 @@ final class TrainingRasterizer {
     }
     var lossSlotBytes: Int { numTiles * Int(SP_LOSS_STRIDE) * 4 }
 
-    init(ctx: MetalContext, width: Int, height: Int, capacity: Int, maxInstances: Int) {
+    init(ctx: MetalContext, width: Int, height: Int, capacity: Int, maxInstances: Int, texCapacity: Int? = nil) {
         self.ctx = ctx
         self.width = width
         self.height = height
@@ -112,7 +114,8 @@ final class TrainingRasterizer {
         lastContrib = ctx.makeBuffer(length: np * 4, label: "train.last")
         dLdPixel = ctx.makeBuffer(length: np * 16, label: "train.dLdPixel")
         dLdT = ctx.makeBuffer(length: np * 4, label: "train.dLdT")
-        texGrad = ctx.makeBuffer(length: max(1, capacity) * Int(SP_TEX_FLOATS) * 4, label: "train.texGrad")
+        texGrad = ctx.makeBuffer(length: max(1, min(capacity, texCapacity ?? capacity)) * Int(SP_TEX_FLOATS) * 4,
+                                 label: "train.texGrad")
         counts = ctx.makeBuffer(length: Int(SP_COUNT_SLOTS) * 4, label: "train.counts", shared: true)
         memset(counts.contents(), 0, counts.length)
         lossPartials = ctx.makeBuffer(length: 4 * tiles * Int(SP_LOSS_STRIDE) * 4, label: "train.lossPartials", shared: true)
@@ -134,6 +137,25 @@ final class TrainingRasterizer {
         tileDepthPSO = ctx.pipeline("tile_depth_max")
     }
 
+    /// v9 track-before-map: when set, every pass's camera goes into this shared buffer (SP_TBM_SLOT_BYTES slots from
+    /// cameraSlotCursor on) instead of setBytes, so tbm_pose_step can move the pose between passes on the GPU.
+    var cameraSlots: MTLBuffer?
+    var cameraSlotCursor = 0
+    /// v9 experiment: the map's degree-1 SH colour buffers (nil = RGB only)
+    var shBuffers: (p: MTLBuffer, m: MTLBuffer, v: MTLBuffer)?
+
+    private func bindCamera(_ enc: MTLComputeCommandEncoder, _ cam: inout RasterCamera, index: Int) {
+        if let b = cameraSlots {
+            let off = cameraSlotCursor * Int(SP_TBM_SLOT_BYTES)
+            precondition(off + Int(SP_TBM_SLOT_BYTES) <= b.length && MemoryLayout<RasterCamera>.stride <= Int(SP_TBM_SLOT_BYTES))
+            b.contents().advanced(by: off).storeBytes(of: cam, as: RasterCamera.self)
+            enc.setBuffer(b, offset: off, index: index)
+            cameraSlotCursor += 1
+        } else {
+            enc.setBytes(&cam, length: MemoryLayout<RasterCamera>.stride, index: index)
+        }
+    }
+
     func makeCamera(pose: CameraPose, intrinsics K: Intrinsics, numGaussians: Int) -> RasterCamera {
         let (r0, r1, r2) = pose.worldToCam.rowsWithTranslation
         var cam = RasterCamera()
@@ -153,6 +175,7 @@ final class TrainingRasterizer {
         cam.limY = K.limY
         cam.background = .zero
         cam.maxTileInstances = UInt32(maxTileInstances)
+        cam.rowSkip = rowSkip ? 1 : 0
         return cam
     }
 
@@ -214,8 +237,10 @@ final class TrainingRasterizer {
     /// `camera.cullTiles` must only be 1 after `encodeTileDepth` ran for this view.
     func encodePreprocess(_ enc: MTLComputeCommandEncoder, camera: RasterCamera, gaussians: MTLBuffer) {
         var cam = camera
+        cam.useSH = shBuffers != nil ? 1 : 0
         enc.setBuffer(gaussians, offset: 0, index: 0)
-        enc.setBytes(&cam, length: MemoryLayout<RasterCamera>.stride, index: 1)
+        bindCamera(enc, &cam, index: 1)
+        enc.setBuffer(shBuffers?.p ?? counts, offset: 0, index: 6)
         enc.setBuffer(projected, offset: 0, index: 2)
         enc.setBuffer(tileRects, offset: 0, index: 3)
         enc.setBuffer(tilesTouched, offset: 0, index: 4)
@@ -236,7 +261,7 @@ final class TrainingRasterizer {
         enc.setBuffer(keys, offset: 0, index: 4)
         enc.setBuffer(values, offset: 0, index: 5)
         enc.setBuffer(instGaussian, offset: 0, index: 6)
-        enc.setBytes(&cam, length: MemoryLayout<RasterCamera>.stride, index: 7)
+        bindCamera(enc, &cam, index: 7)
         enc.setBuffer(tileMaxDepth, offset: 0, index: 8)
         enc.dispatch1D(duplicatePSO, count: n)
     }
@@ -263,7 +288,7 @@ final class TrainingRasterizer {
         enc.setBuffer(sortedValues, offset: 0, index: 1)
         enc.setBuffer(instGaussian, offset: 0, index: 2)
         enc.setBuffer(projected, offset: 0, index: 3)
-        enc.setBytes(&cam, length: MemoryLayout<RasterCamera>.stride, index: 4)
+        bindCamera(enc, &cam, index: 4)
         enc.setBuffer(outColor, offset: 0, index: 5)
         enc.setBuffer(outDepth, offset: 0, index: 6)
         enc.setBuffer(finalT, offset: 0, index: 7)
@@ -337,10 +362,16 @@ final class TrainingRasterizer {
         enc.dispatchTiles(lossPSO, tilesX: tilesX, tilesY: tilesY)
     }
 
+    /// v8.3: the texture gradient follows the map's texture buffers (0: a 1-surfel placeholder).
+    func setTextureCapacity(_ n: Int) {
+        texGrad = ctx.makeBuffer(length: max(1, n) * Int(SP_TEX_FLOATS) * 4, label: "train.texGrad")
+    }
+
     func encodeBackward(_ enc: MTLComputeCommandEncoder, camera: RasterCamera, mask: [UInt8]? = nil,
-                        texParams: MTLBuffer? = nil) {
+                        texParams: MTLBuffer? = nil, adamM: MTLBuffer? = nil) {
         var cam = camera
         if texParams == nil { cam.useTex = 0 }
+        if adamM == nil { cam.useFreeze = 0 }      // v9: the frozen flags live in adamM
         cam.useDistMask = TrainingRasterizer.usable(mask) ? 1 : 0
         if cam.useTex != 0 && cam.numGaussians > 0 {
             ctx.encodeFill(enc, buffer: texGrad, value: 0, count: Int(cam.numGaussians) * Int(SP_TEX_FLOATS))
@@ -349,7 +380,7 @@ final class TrainingRasterizer {
         enc.setBuffer(sortedValues, offset: 0, index: 1)
         enc.setBuffer(instGaussian, offset: 0, index: 2)
         enc.setBuffer(projected, offset: 0, index: 3)
-        enc.setBytes(&cam, length: MemoryLayout<RasterCamera>.stride, index: 4)
+        bindCamera(enc, &cam, index: 4)
         enc.setBuffer(finalT, offset: 0, index: 5)
         enc.setBuffer(lastContrib, offset: 0, index: 6)
         enc.setBuffer(dLdPixel, offset: 0, index: 7)
@@ -359,6 +390,7 @@ final class TrainingRasterizer {
         TrainingRasterizer.bindMask(enc, mask, index: 11)
         enc.setBuffer(texParams ?? texGrad, offset: 0, index: 12)
         enc.setBuffer(texGrad, offset: 0, index: 13)
+        enc.setBuffer(adamM ?? counts, offset: 0, index: 14)
         enc.dispatchTiles(backwardPSO, tilesX: tilesX, tilesY: tilesY)
     }
 
@@ -367,6 +399,7 @@ final class TrainingRasterizer {
                     posePartials: (buffer: MTLBuffer, offset: Int)? = nil,
                     texParams: MTLBuffer? = nil, texM: MTLBuffer? = nil, texV: MTLBuffer? = nil) {
         var cam = camera
+        cam.useSH = shBuffers != nil ? 1 : 0
         var ap = adam
         let hasTex = texParams != nil && texM != nil && texV != nil
         if !hasTex {
@@ -380,7 +413,7 @@ final class TrainingRasterizer {
         enc.setBuffer(offsets, offset: 0, index: 4)
         enc.setBuffer(tilesTouched, offset: 0, index: 5)
         enc.setBuffer(counts, offset: Int(SP_COUNT_INSTANCES) * 4, index: 6)
-        enc.setBytes(&cam, length: MemoryLayout<RasterCamera>.stride, index: 7)
+        bindCamera(enc, &cam, index: 7)
         if posePartials == nil { ap.posePartials = 0 }
         enc.setBytes(&ap, length: MemoryLayout<AdamParams>.stride, index: 8)
         enc.setBuffer(posePartials?.buffer ?? counts, offset: posePartials?.offset ?? 0, index: 9)
@@ -388,6 +421,9 @@ final class TrainingRasterizer {
         enc.setBuffer(texM ?? texGrad, offset: 0, index: 11)
         enc.setBuffer(texV ?? texGrad, offset: 0, index: 12)
         enc.setBuffer(texGrad, offset: 0, index: 13)
+        enc.setBuffer(shBuffers?.p ?? counts, offset: 0, index: 14)
+        enc.setBuffer(shBuffers?.m ?? counts, offset: 0, index: 15)
+        enc.setBuffer(shBuffers?.v ?? counts, offset: 0, index: 16)
         enc.dispatch1D(adamPSO, count: Int(camera.numGaussians), threadsPerGroup: adamThreadgroupWidth)
     }
 
@@ -397,7 +433,7 @@ final class TrainingRasterizer {
                                mask: [UInt8]? = nil,
                                texParams: MTLBuffer? = nil, texM: MTLBuffer? = nil, texV: MTLBuffer? = nil) {
         guard camera.numGaussians > 0 else { return }
-        encodeBackward(enc, camera: camera, mask: mask, texParams: texParams)
+        encodeBackward(enc, camera: camera, mask: mask, texParams: texParams, adamM: adamM)
         encodeAdam(enc, camera: camera, params: params, adamM: adamM, adamV: adamV, adam: adam,
                    posePartials: posePartials, texParams: texParams, texM: texM, texV: texV)
     }

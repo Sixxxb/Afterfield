@@ -3,6 +3,14 @@
 #define SP_LIVE_EWA
 #include "MetalCommon.h"
 
+// v8.5 Gaussian birth animation (DisplayRenderer: GaussianBirthTracker; Settings.birthAnimation)
+#ifndef SP_BIRTH_POP_S
+#define SP_BIRTH_POP_S  0.55f   // glowing dot -> full surfel, ease-out-back
+#define SP_BIRTH_STEPS  30.0f   // Adam steps (params color.w) until the trained colour is fully shown
+#define SP_BIRTH_FADE_S 3.4f    // time fallback for the colour fade when a surfel is not being optimised
+#define SP_BIRTH_ALPHA  0.6f    // opacity multiplier of a brand-new (cyan, translucent) surfel
+#endif
+
 kernel void live_ewa_preprocess(device const GaussianParams* gaussians [[buffer(0)]],
                                 constant DisplayCamera& cam            [[buffer(1)]],
                                 device DisplaySplat* splats            [[buffer(2)]],
@@ -38,6 +46,32 @@ kernel void live_ewa_preprocess(device const GaussianParams* gaussians [[buffer(
 #if defined(SP_SPATIAL_FX)
     sp_apply_spatial_fx(g, fx);
 #endif
+    // v8.5 birth: recently appended surfels (index >= batchStarts[0], batch ages in `formation` [s]) pop out of
+    // a glowing dot and fade from translucent cyan to their learned colour as Adam steps accumulate
+    // (params color.w; 0 until the trainer writes it, then the time fallback alone applies).
+    float birthMature = 1.0f, birthGlow = 0.0f, birthIntensity = 0.0f;
+    bool born = false;
+    if (batchCount > 0u && i >= batchStarts[0]) {
+        uint b = batchCount - 1u;
+        while (b > 0u && i < batchStarts[b]) --b;
+        // v8.5.1: formation[b] = age [s] + 10 * level, level 0..20 = batch intensity (small refill batches
+        // in an already mapped area get little or no effect, see GaussianBirthTracker)
+        float packed = max(formation[b], 0.0f);
+        float level = floor(packed * 0.1f);
+        float age = packed - 10.0f * level;
+        birthIntensity = level / 20.0f;
+        float tp = saturate(age / SP_BIRTH_POP_S);
+        float u1 = tp - 1.0f;
+        float back = 1.0f + 2.70158f * u1 * u1 * u1 + 1.70158f * u1 * u1;   // overshoots ~10%, settles at 1
+        float steps = sp_isfinite(g.color.w) ? max(g.color.w, 0.0f) : 0.0f;
+        birthMature = max(saturate(steps / SP_BIRTH_STEPS), saturate((age - SP_BIRTH_POP_S) / SP_BIRTH_FADE_S));
+        birthGlow = (1.0f - tp) * (1.0f - tp);
+        born = birthIntensity > 0.0f && (tp < 1.0f || birthMature < 1.0f);
+        if (born && tp < 1.0f) {
+            float ls = log(max(mix(mix(1.0f, 0.05f, birthIntensity), 1.0f, back), 0.02f));
+            g.scaleOwner = float4(g.scaleOwner.x + ls, g.scaleOwner.y + ls, g.scaleOwner.z + ls, g.scaleOwner.w);
+        }
+    }
     SMMat3 W = sp_rows_to_mat(cam.row0, cam.row1, cam.row2);
     SMSplat2D s = sm_preprocess(g.posOpacity.x, g.posOpacity.y, g.posOpacity.z,
                                 g.scaleOwner.x, g.scaleOwner.y, g.scaleOwner.z,
@@ -46,6 +80,30 @@ kernel void live_ewa_preprocess(device const GaussianParams* gaussians [[buffer(
                                 W, cam.row0.w, cam.row1.w, cam.row2.w,
                                 cam.intrinsics.x, cam.intrinsics.y, cam.intrinsics.z, cam.intrinsics.w,
                                 cam.limX, cam.limY, cam.nearZ, cam.farZ);
+    if (cam.grazingCos > 0.0f && s.valid != 0.0f) {
+        // v8.3: the same edge-on fade as the textured path (Display.metal, v8.2). The live / cockpit (Play) view
+        // uses this EWA path, where an edge-on surfel is a 0.15-sigma-thick streak as long as the disk.
+        float qn = sm_quat_norm(g.rotation.x, g.rotation.y, g.rotation.z, g.rotation.w);
+        SMMat3 R = sm_quat_to_rot(g.rotation.x / qn, g.rotation.y / qn, g.rotation.z / qn, g.rotation.w / qn);
+        float3 nw = float3(R.m02, R.m12, R.m22);
+        float3 nc = float3(cam.row0.x * nw.x + cam.row0.y * nw.y + cam.row0.z * nw.z,
+                           cam.row1.x * nw.x + cam.row1.y * nw.y + cam.row1.z * nw.z,
+                           cam.row2.x * nw.x + cam.row2.y * nw.y + cam.row2.z * nw.z);
+        float3 pc = float3(cam.row0.x * g.posOpacity.x + cam.row0.y * g.posOpacity.y + cam.row0.z * g.posOpacity.z + cam.row0.w,
+                           cam.row1.x * g.posOpacity.x + cam.row1.y * g.posOpacity.y + cam.row1.z * g.posOpacity.z + cam.row1.w,
+                           cam.row2.x * g.posOpacity.x + cam.row2.y * g.posOpacity.y + cam.row2.z * g.posOpacity.z + cam.row2.w);
+        float c = fabs(dot(nc, pc)) / max(length(pc), 1.0e-6f);
+        float f = clamp((c - 0.25f * cam.grazingCos) / (0.75f * cam.grazingCos), 0.0f, 1.0f);
+        s.opacity *= f * f * (3.0f - 2.0f * f);
+    }
+    if (born && s.valid != 0.0f) {
+        // keep the newborn visible as a ~2 px glowing dot while its true footprint is still sub-pixel
+        float glow = birthGlow * birthIntensity;
+        float dil = 4.0f * glow;
+        s.a += dil;
+        s.c += dil;
+        s.opacity = max(s.opacity * mix(1.0f, mix(SP_BIRTH_ALPHA, 1.0f, birthMature), birthIntensity), 0.7f * glow);
+    }
     bool visible = (s.valid != 0.0f) && (s.opacity >= (1.0f / 255.0f)) &&
                    (fabs(s.mx) < 1.0e6f) && (fabs(s.my) < 1.0e6f);
 
@@ -85,11 +143,14 @@ kernel void live_ewa_preprocess(device const GaussianParams* gaussians [[buffer(
             float triangle = 1.0f - fabs(2.0f * (phase - floor(phase)) - 1.0f);
             sparkle = 0.25f + 0.75f * triangle * triangle;
         }
-        if (batchCount > 0u && i >= batchStarts[0]) {
-            // Only recently appended surfels take this path; established material renders normally.
-            uint b = batchCount - 1u;
-            while (b > 0u && i < batchStarts[b]) --b;
-            sparkle = -formation[b];
+        float3 rgb0 = float3(g.color.x, g.color.y, g.color.z);
+        if (born) {
+            // v8.5 birth tint (the old mint "formation" tint used these batch arguments, always zeroed since v8.x)
+            // v8.5.1: pale pearl / ice-lavender instead of saturated cyan, keeping the material's own luminance
+            float lum = dot(rgb0, float3(0.299f, 0.587f, 0.114f));
+            float3 pearl = float3(0.80f, 0.86f, 1.0f) * (0.55f + 0.45f * lum) + 0.18f;
+            rgb0 = mix(rgb0, pearl, 0.42f * (1.0f - birthMature) * birthIntensity);
+            rgb0 = mix(rgb0, float3(0.93f, 0.91f, 1.0f), 0.8f * birthGlow * birthIntensity);
         }
         if (echo.w >= 0.0f) {
             float3 displacement = float3(g.posOpacity.x - echo.x, g.posOpacity.y - echo.y, g.posOpacity.z - echo.z);
@@ -98,7 +159,7 @@ kernel void live_ewa_preprocess(device const GaussianParams* gaussians [[buffer(
             if (band > 0.0f) sparkle = 2.0f + band * band * (1.0f - echo.w * echo.w);
         }
 
-        color = float4(g.color.x, g.color.y, g.color.z, sparkle);
+        color = float4(rgb0.x, rgb0.y, rgb0.z, sparkle);
         float u = clamp((log(s.depth)-log(cam.nearZ))/(log(cam.farZ)-log(cam.nearZ)),0.0f,1.0f);
         key = 65535u-uint(u*65535.0f);
     }

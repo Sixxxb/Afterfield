@@ -133,8 +133,6 @@ namespace metal {
     uint simd_sum(uint);
     uint simd_max(uint);
     float simd_max(float);
-    uint simd_min(uint);
-    float simd_min(float);
     uint simd_prefix_exclusive_sum(uint);
     bool simd_is_first();
     uint simd_broadcast_first(uint);

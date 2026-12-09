@@ -46,6 +46,10 @@ final class ViewState {
     var flight: OrbitFlight?
     var playingOrbit = false
     var orbitStart: (time: CFTimeInterval, yaw: Float)?
+    /// v8.5 reality <-> Gaussian portal (RevealEffects.swift)
+    var portal: PortalReveal?
+    /// v8.6 finger-drawn rift into a procedural jungle (RiftPortal.swift)
+    var rift: RiftPortal?
 
 }
 
@@ -65,6 +69,11 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
     private let settings: Locked<SLAMSettings>
     private let previewSource: () -> (MTLTexture, Float)?
     private let loadSink: Locked<Double>
+    /// v9 track-before-map: world-side ARKit -> map correction (MapTrainer.driftForDisplay); nil / identity when off
+    var driftCorrection: Locked<simd_float4x4>?
+    private func mapFrame(_ arkit: simd_float4x4) -> simd_float4x4 {
+        (driftCorrection?.get() ?? matrix_identity_float4x4) * arkit
+    }
     private let lateSink: Locked<Double>?
     /// presentedTime of the last live frame, for the late-presentation fraction fed to the trainer
     private let lastPresented = Locked<CFTimeInterval>(0)
@@ -99,6 +108,8 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
     private var sortReuse = DisplaySortReuse()
     private var chunkPlan = DisplayChunkBounds()
     private var lastSortedValues: MTLBuffer?
+    /// v8.5 birth animation: recently appended index ranges (RevealEffects.swift)
+    private var birthTracker = GaussianBirthTracker()
     /// v8.1 HUD / metrics: frames that reused the last order, frames sorted, visible / total chunks of the last culled frame
     let sortStats = Locked(DisplaySortStats())
     private let sorter: GPURadixSort
@@ -368,10 +379,36 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
         if let echo = viewState.surfaceEcho, mode != .splat || now - echo.startedAt >= 1.1 {
             viewState.surfaceEcho = nil
         }
+        // v8.5 portal: only in the AR views, and only while it is open; it adds one live splat render.
+        var portalUniform: SIMD4<Float>?
+        if let portal = viewState.portal {
+            if frame != nil, mode == .camera || mode == .scan || mode == .blend || mode == .splat, playground == nil,
+               let p = portal.uniform(at: now, viewport: SIMD2(Float(vw), Float(vh))) {
+                portalUniform = p
+            } else if portal.progress(at: now) == nil || frame == nil || !(mode == .camera || mode == .scan || mode == .blend || mode == .splat) {
+                viewState.portal = nil
+            }
+        }
+        // v8.6 jungle rift: replaces the scanned map in the splat pass and takes over the portal mask.
+        var riftScene: JungleScene?
+        if let rift = viewState.rift {
+            if let frame, mode == .camera || mode == .scan || mode == .blend, playground == nil {
+                let r = rift.update(frame: frame, viewport: size, now: now, device: ctx.device)
+                if r.finished {
+                    viewState.rift = nil
+                } else if let u = r.uniform, let jungle = rift.jungle {
+                    portalUniform = u
+                    riftScene = jungle
+                }
+            } else {
+                viewState.rift = nil
+            }
+        }
         let renderScale = cfg.displayScale
         let renderBudget = liveRenderBudget.get()
-        let useEWA = renderBudget.usesEllipses(isLive: mode == .splat, texturesEnabled: cfg.useSurfelTex,
-                                               playgroundOpen: playground != nil)
+        let useEWA = renderBudget.usesEllipses(isLive: mode == .splat || portalUniform != nil, texturesEnabled: cfg.useSurfelTex,
+                                               playgroundOpen: playground != nil,
+                                               allowAutoFallback: cfg.liveAutoLightRender)
         liveEWA.set(useEWA)
         internalScale.set(mode.needsSplats ? renderScale : 1)
         var u = CompositeUniforms()
@@ -385,7 +422,7 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
         var cTex = dummyCbCr
         var viewToImage = CGAffineTransform.identity
         if let frame = frame {
-            if (mode == .camera || mode == .blend || mode == .scan), let y = cameraTexture(frame.capturedImage, .r8Unorm, plane: 0),
+            if (mode == .camera || mode == .blend || mode == .scan || portalUniform != nil), let y = cameraTexture(frame.capturedImage, .r8Unorm, plane: 0),
                let c = cameraTexture(frame.capturedImage, .rg8Unorm, plane: 1),
                let yt = CVMetalTextureGetTexture(y), let ct = CVMetalTextureGetTexture(c) {
                 cvRefs.append(y)
@@ -407,11 +444,14 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
 
         // ---- splat pass ----
         let snapshot = map.versionedSnapshot()
-        let params = editor?.params ?? snapshot.params
+        let params = riftScene?.buffer ?? editor?.params ?? snapshot.params
         let texParams = editor?.tex ?? snapshot.tex
-        let n = editor?.count ?? snapshot.count
+        let n = riftScene?.count ?? editor?.count ?? snapshot.count
         var hasSplats = false
-        if mode.needsSplats && n > 0 {
+        if editor == nil {
+            birthTracker.observe(count: snapshot.count, version: snapshot.version, now: now)
+        }
+        if (mode.needsSplats || portalUniform != nil) && n > 0 {
             var pose: CameraPose?
             var K: Intrinsics?
             if let driverPose {
@@ -427,7 +467,8 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
                 u.viewToImage1 = SIMD4(0, 1, 0, 0)
             } else if mode.isFree {
                 if viewState.needsOrbitReset, let frame = frame {
-                    let pose = frame.camera.viewMatrix(for: .portrait).inverse
+                    let raw = frame.camera.viewMatrix(for: .portrait).inverse
+                    let pose = riftScene == nil ? mapFrame(raw) : raw      // v9: the map's frame
                     let projection = frame.camera.projectionMatrix(for: .portrait, viewportSize: size,
                                                                    zNear: 0.01, zFar: 100)
                     viewState.orbit.reset(fromARKit: pose, distance: Self.focusDistance(frame))
@@ -468,20 +509,25 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
                                cx: (full.cx + 0.5 - crop.x * Float(full.width)) * sx - 0.5,
                                cy: (full.cy + 0.5 - crop.y * Float(full.height)) * sy - 0.5,
                                width: tw, height: th)
-                pose = CameraPose(arkitTransform: frame.camera.transform)
+                // v9: the scanned map lives in the drift-corrected frame; the jungle portal scene in raw ARKit world
+                let raw = frame.camera.transform
+                pose = CameraPose(arkitTransform: riftScene == nil ? mapFrame(raw) : raw)
                 u.cropRect = crop
             }
             if let pose = pose, let K = K {
                 hasSplats = encodeSplats(cb, params: params, texParams: texParams, count: n,
-                                         geometryVersion: editor == nil ? snapshot.version : -1, pose: pose,
+                                         geometryVersion: editor == nil && riftScene == nil ? snapshot.version : -1, pose: pose,
                                          intrinsics: K, depth: mode.renderDepth, useTex: cfg.useSurfelTex, useEWA: useEWA, slot: slot,
                                          spatial: spatial, editor: editor, playground: playground, time: now,
                                          screenToSensor: mode.isFree || driverPose != nil ? .identity : viewToImage,
                                          sensorCrop: u.cropRect, driverView: driverPose != nil,
-                                         sortReuseEnabled: cfg.displaySortReuse, chunkCullEnabled: cfg.displayChunkCull)
+                                         sortReuseEnabled: cfg.displaySortReuse, chunkCullEnabled: cfg.displayChunkCull,
+                                         grazingCos: useEWA ? cfg.liveGrazingCos : cfg.displayGrazingCos,
+                                         birth: useEWA && cfg.birthAnimation && editor == nil && !mode.isFree && riftScene == nil)
             }
         }
         u.hasSplats = hasSplats ? 1 : 0
+        if let portalUniform, hasSplats, !cvRefs.isEmpty { u.portal = portalUniform }
 
         // Optional metrics compare the actual displayed material
         // against this AR frame. These local camera textures are never bound to the pure compositor.
@@ -509,7 +555,7 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
             enc.setFragmentTexture(previewTex, index: 3)
             enc.setFragmentBytes(&u, length: MemoryLayout<CompositeUniforms>.stride, index: 0)
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            if mode == .scan, n > 0, !cvRefs.isEmpty, let frame,
+            if mode == .scan, riftScene == nil, n > 0, !cvRefs.isEmpty, let frame,
                let depth = (frame.sceneDepth ?? frame.smoothedSceneDepth)?.depthMap,
                CVPixelBufferGetPixelFormatType(depth) == kCVPixelFormatType_DepthFloat32,
                let ref = cameraTexture(depth, .r32Float, plane: 0),
@@ -562,12 +608,14 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
         let observesDetailedBudget = mode == .splat && !useEWA && hasSplats
         let budget = liveRenderBudget
         let scan = renderBudget.scan
+        let lateBox = lateSink
         cb.addCompletedHandler { buffer in
             withExtendedLifetime(retainedCameraTextures) {}
             let ms = (buffer.gpuEndTime - buffer.gpuStartTime) * 1000
             gpuBox.set(ms)
             if observesDetailedBudget, buffer.status == .completed {
-                budget.update { $0.recordDetailedFrame(gpuMs: ms, requestedFPS: targetFPS, scan: scan) }
+                let late = lateBox?.get() ?? 1
+                budget.update { $0.recordDetailedFrame(gpuMs: ms, requestedFPS: targetFPS, scan: scan, lateFraction: late) }
             }
             // GPU milliseconds per second used by the display; the trainer leaves this much room
             let demand = min(1000.0, max(0, ms * targetFPS))
@@ -601,7 +649,8 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
     private func drawScan(_ enc: MTLRenderCommandEncoder, frame: ARFrame, depth: MTLTexture,
                           params: MTLBuffer, count: Int, imageToView t: CGAffineTransform,
                           pixelScale: Float) {
-        let (r0, r1, r2) = CameraPose(arkitTransform: frame.camera.transform).worldToCam.rowsWithTranslation
+        // v9: map points are in the drift-corrected frame (drawScan only runs without the portal scene)
+        let (r0, r1, r2) = CameraPose(arkitTransform: mapFrame(frame.camera.transform)).worldToCam.rowsWithTranslation
         let k = Intrinsics(arIntrinsics: frame.camera.intrinsics, resolution: frame.camera.imageResolution)
         let w = Float(k.width), h = Float(k.height)
         let normalized = SIMD4(k.fx / w, k.fy / h, (k.cx + 0.5) / w, (k.cy + 0.5) / h)
@@ -624,7 +673,7 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
                               spatial: SpatialFXUniforms?, editor: SpatialEditSession?,
                               playground: LivePlayground?, time: Double,
                               screenToSensor: CGAffineTransform, sensorCrop: SIMD4<Float>, driverView: Bool,
-                              sortReuseEnabled: Bool, chunkCullEnabled: Bool) -> Bool {
+                              sortReuseEnabled: Bool, chunkCullEnabled: Bool, grazingCos: Float, birth: Bool = false) -> Bool {
         let target = ensureTarget(width: K.width, height: K.height)
         let (r0, r1, r2) = pose.worldToCam.rowsWithTranslation
         var dc = DisplayCamera()
@@ -640,6 +689,7 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
         dc.limX = K.limX
         dc.limY = K.limY
         dc.useTex = useTex ? 1 : 0
+        dc.grazingCos = grazingCos
 
         guard let enc = cb.makeComputeCommandEncoder() else { return false }
         enc.label = "display cull+sort"
@@ -730,10 +780,14 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
         let phase = highlight ? timePhase : -1
         var effect = SIMD2<Float>(phase, Float(max(16, Self.sampleStride(count: n, budget: 4096)) - 1))
         enc.setBytes(&effect, length: MemoryLayout.size(ofValue: effect), index: 6)
-        // Zero the optional reveal tint so newly measured surfaces use their learned color.
+        // v8.5 birth animation (LegacyLive.metal): batch start indices and ages [s] of recently appended
+        // surfels. Off (batchCount 0) outside the live EWA path, so review and edit draw the learned colour.
         var starts = SIMD8<UInt32>(repeating: 0)
         var gains = SIMD8<Float>(repeating: 0)
         var batchCount: UInt32 = 0
+        if birth && useEWA && geometryVersion >= 0 {
+            (starts, gains, batchCount) = birthTracker.uniforms(now: CACurrentMediaTime())
+        }
         enc.setBytes(&starts, length: MemoryLayout.size(ofValue: starts), index: 7)
         enc.setBytes(&gains, length: MemoryLayout.size(ofValue: gains), index: 8)
         enc.setBytes(&batchCount, length: MemoryLayout.size(ofValue: batchCount), index: 9)
@@ -792,6 +846,8 @@ final class DisplayRenderer: NSObject, MTKViewDelegate {
         re.setRenderPipelineState(useEWA ? liveEWAPSO : (editor == nil ? splatPSO : editReviewPSO))
         re.setVertexBuffer(splats, offset: 0, index: 0)
         re.setVertexBuffer(sortedValues, offset: 0, index: 1)
+        var targetSize = SIMD2<Float>(Float(target.width), Float(target.height))   // v8.3: fitted-quad vertex shader
+        re.setVertexBytes(&targetSize, length: MemoryLayout<SIMD2<Float>>.stride, index: 2)
         var fp = DisplayFragParams()
         fp.outputDepth = depth ? 1 : 0
         fp.useTex = useTex ? 1 : 0

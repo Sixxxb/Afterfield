@@ -115,8 +115,6 @@ int main(int argc, const char **argv) {
             [c setBytes:&zero length:4 atIndex:8];
             [c setBytes:&zero length:4 atIndex:9];
             [c setBytes:&echo length:16 atIndex:10];
-            [c setBuffer:cnt offset:0 atIndex:15];   // v8.1 index-mode inputs (unused in direct mode)
-            [c setBuffer:cnt offset:0 atIndex:16];
             [c dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
             [c endEncoding];
             auto pass = [MTLRenderPassDescriptor renderPassDescriptor];

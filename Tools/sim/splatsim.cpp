@@ -3308,7 +3308,7 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> c2, cf2;
         std::vector<float> d2;
         int nk = int(kfs.size());
-        int stepK = std::max(1, nk / 25);
+        int stepK = getenv("DUMP_ALL") ? 1 : std::max(1, nk / 25);   // DUMP_ALL=1: every keyframe (demo videos)
         int dumped = 0;
         EvalResult trFull;
         for (int k = 0; k < nk; k += stepK) {
@@ -3319,7 +3319,7 @@ int main(int argc, char** argv) {
             if (heldOut.empty() || getenv("TRAIN_FULL")) {
                 // app exports contain keyframes only: dump / full-resolution numbers from train views
                 std::string name;
-                if (dump && dumped < 4 && (k / stepK) % 6 == 0) { name = std::string(tag) + "_kf" + std::to_string(k); dumped++; }
+                if (dump && (getenv("DUMP_ALL") || (dumped < 4 && (k / stepK) % 6 == 0))) { name = std::string(tag) + "_kf" + std::to_string(k); dumped++; }
                 EvalResult e2 = evalView(cfg, ds, kfs[k].frame, G, ef, c2, d2, cf2, name, &kfs[k].w2c);
                 if (getenv("EVAL_PERVIEW"))
                     printf("  train %-8s frame %2d sharp %.5f w %.1f: @384 PSNR %.2f | @%d PSNR %.2f SSIM %.4f kept %.2f\n", tag, kfs[k].frame,

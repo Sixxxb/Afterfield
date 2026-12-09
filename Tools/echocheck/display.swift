@@ -79,8 +79,6 @@ func verify(_ prefix: String) throws {
         compute.setBuffer(gains, offset: 0, index: 8)
         compute.setBytes(&batchCount, length: 4, index: 9)
         compute.setBytes(&echo, length: 16, index: 10)
-        compute.setBuffer(visible, offset: 0, index: 15)   // v8.1 index-mode inputs (unused in direct mode)
-        compute.setBuffer(visible, offset: 0, index: 16)
         compute.dispatchThreads(MTLSize(width: count, height: 1, depth: 1),
                                 threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
         compute.endEncoding()

@@ -44,6 +44,7 @@ struct SceneTouchSurface: UIViewRepresentable {
 
     static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
         coordinator.releaseVortex()
+        coordinator.endPortalHold()
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -54,12 +55,31 @@ struct SceneTouchSurface: UIViewRepresentable {
         weak var pinchRecognizer: UIPinchGestureRecognizer?
         private var fingers = 0
         private var holding = false
+        private var portalHolding = false
+        // v8.6 rift stroke + pinch
+        private var strokePoints: [CGPoint] = []
+        private var strokeLayer: CAShapeLayer?
+        private var pinchAccum: CGFloat = 1
+        private var portalEndedAt: CFTimeInterval = 0
         init(_ surface: SceneTouchSurface) { self.surface = surface }
+
+        private var portalCapable: Bool {
+            surface.spatialMode != .vortex && surface.engine.portalGestureAvailable
+        }
+
+        private func releasePortal() {
+            if portalHolding {
+                portalHolding = false
+                portalEndedAt = CACurrentMediaTime()
+                surface.engine.endPortal()
+            }
+        }
 
         func configure(_ newSurface: SceneTouchSurface) {
             surface = newSurface
-            let canHold = surface.spatialMode == .vortex
-            if !canHold { releaseVortex() }
+            let canHold = surface.spatialMode == .vortex || portalCapable
+            if surface.spatialMode != .vortex { releaseVortex() }
+            if !portalCapable { releasePortal() }
             if holdRecognizer?.isEnabled != canHold { holdRecognizer?.isEnabled = canHold }
             // Double-tap is a navigation shortcut. Scan taps respond immediately to the first touch.
             let needsDouble = (surface.engine.mode.isFree && surface.engine.workspace != .edit && surface.engine.workspace != .play) || (!surface.controlsVisible && surface.spatialMode == .shockwave)
@@ -71,7 +91,8 @@ struct SceneTouchSurface: UIViewRepresentable {
             if movingObject && recognizer is UIPinchGestureRecognizer { return false }
             if movingObject && recognizer is UIPanGestureRecognizer { return recognizer.numberOfTouches == 1 }
             guard recognizer === holdRecognizer else { return true }
-            return surface.spatialMode == .vortex && panRecognizer?.state == .possible && pinchRecognizer?.state == .possible
+            return (surface.spatialMode == .vortex || portalCapable) &&
+                panRecognizer?.state == .possible && pinchRecognizer?.state == .possible
         }
 
         func gestureRecognizer(_ a: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith b: UIGestureRecognizer) -> Bool {
@@ -106,6 +127,7 @@ struct SceneTouchSurface: UIViewRepresentable {
 
         @objc func tap(_ recognizer: UITapGestureRecognizer) {
             guard let view = recognizer.view else { return }
+            if portalHolding || CACurrentMediaTime() - portalEndedAt < 0.3 { return }   // v8.5: lifting a portal hold
             if surface.engine.sceneToolTap(at: recognizer.location(in: view), size: view.bounds.size) { return }
             switch surface.spatialMode {
             case .shockwave:
@@ -122,14 +144,101 @@ struct SceneTouchSurface: UIViewRepresentable {
         @objc func hold(_ recognizer: UILongPressGestureRecognizer) {
             switch recognizer.state {
             case .began:
-                guard surface.spatialMode == .vortex, let view = recognizer.view else { return }
-                holding = true
-                surface.engine.beginSpatialVortex(at: recognizer.location(in: view), in: view.bounds.size)
+                guard let view = recognizer.view else { return }
+                if surface.spatialMode == .vortex {
+                    holding = true
+                    surface.engine.beginSpatialVortex(at: recognizer.location(in: view), in: view.bounds.size)
+                } else if portalCapable {
+                    portalHolding = surface.engine.beginPortal(at: recognizer.location(in: view), in: view.bounds.size)
+                }
             case .changed where recognizer.numberOfTouches != 1, .ended, .cancelled, .failed:
                 releaseVortex()
+                releasePortal()
+            case .changed where portalHolding:
+                if let view = recognizer.view {
+                    surface.engine.movePortal(to: recognizer.location(in: view), in: view.bounds.size)
+                }
             default:
                 break
             }
+        }
+
+        func endPortalHold() { releasePortal() }
+
+        // MARK: v8.6 finger-drawn circle -> jungle rift
+        private func stroke(_ r: UIPanGestureRecognizer, in view: UIView) {
+            switch r.state {
+            case .began:
+                strokeLayer?.removeFromSuperlayer()
+                strokePoints = [r.location(in: view)]
+                let layer = CAShapeLayer()
+                layer.fillColor = nil
+                layer.strokeColor = UIColor(red: 0.88, green: 0.91, blue: 1.0, alpha: 0.95).cgColor
+                layer.lineWidth = 3
+                layer.lineCap = .round
+                layer.lineJoin = .round
+                layer.shadowColor = UIColor(red: 0.70, green: 0.80, blue: 1.0, alpha: 1).cgColor
+                layer.shadowRadius = 8
+                layer.shadowOpacity = 0.9
+                layer.shadowOffset = .zero
+                view.layer.addSublayer(layer)
+                strokeLayer = layer
+            case .changed:
+                guard r.numberOfTouches == 1 else { endStroke(recognized: false); return }
+                strokePoints.append(r.location(in: view))
+                let path = UIBezierPath()
+                path.move(to: strokePoints[0])
+                for p in strokePoints.dropFirst() { path.addLine(to: p) }
+                strokeLayer?.path = path.cgPath
+            case .ended:
+                if let (c, radius) = Self.circle(strokePoints) {
+                    surface.engine.openRift(center: c, radius: radius, in: view.bounds.size)
+                    endStroke(recognized: true)
+                } else {
+                    endStroke(recognized: false)
+                }
+            default:
+                endStroke(recognized: false)
+            }
+        }
+
+        private func endStroke(recognized: Bool) {
+            guard let layer = strokeLayer else { return }
+            strokeLayer = nil
+            strokePoints.removeAll()
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { layer.removeFromSuperlayer() }
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.duration = recognized ? 0.35 : 0.25
+            layer.opacity = 0
+            layer.add(fade, forKey: "fade")
+            CATransaction.commit()
+        }
+
+        /// Roughly closed, roughly round loop -> (centre, mean radius) in view points.
+        static func circle(_ pts: [CGPoint]) -> (CGPoint, CGFloat)? {
+            guard pts.count >= 12 else { return nil }
+            let cx = pts.reduce(0) { $0 + $1.x } / CGFloat(pts.count)
+            let cy = pts.reduce(0) { $0 + $1.y } / CGFloat(pts.count)
+            let radii = pts.map { hypot($0.x - cx, $0.y - cy) }
+            let mean = radii.reduce(0, +) / CGFloat(radii.count)
+            guard mean > 35 else { return nil }
+            let variance = radii.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / CGFloat(radii.count)
+            guard variance.squareRoot() / mean < 0.38 else { return nil }
+            guard hypot(pts[0].x - pts[pts.count - 1].x, pts[0].y - pts[pts.count - 1].y) < max(0.6 * mean, 40) else { return nil }
+            var turn: CGFloat = 0
+            var prev = atan2(pts[0].y - cy, pts[0].x - cx)
+            for p in pts.dropFirst() {
+                let a = atan2(p.y - cy, p.x - cx)
+                var d = a - prev
+                if d > .pi { d -= 2 * .pi } else if d < -.pi { d += 2 * .pi }
+                turn += d
+                prev = a
+            }
+            guard abs(turn) > 1.6 * .pi else { return nil }
+            return (CGPoint(x: cx, y: cy), mean)
         }
 
         func releaseVortex() {
@@ -155,6 +264,10 @@ struct SceneTouchSurface: UIViewRepresentable {
                 }
                 return
             }
+            if surface.engine.riftDrawAvailable && !portalHolding && !holding && !canNavigateView {
+                stroke(r, in: view)
+                return
+            }
             if count > 1 { releaseVortex() }
             defer { fingers = count }
             guard !holding, canNavigateView, r.state == .changed, count == fingers else { return }
@@ -168,6 +281,15 @@ struct SceneTouchSurface: UIViewRepresentable {
         @objc func pinch(_ r: UIPinchGestureRecognizer) {
             if r.state == .began { releaseVortex() }
             defer { r.scale = 1 }
+            if surface.engine.riftActive {
+                switch r.state {
+                case .began: pinchAccum = 1; surface.engine.riftPinch(0, scale: 1)
+                case .changed: pinchAccum *= r.scale; surface.engine.riftPinch(1, scale: pinchAccum)
+                case .ended: surface.engine.riftPinch(2, scale: pinchAccum)
+                default: surface.engine.riftPinch(3, scale: 1)
+                }
+                return
+            }
             guard r.state == .changed, canNavigateView else { return }
             surface.engine.zoom(r.scale)
         }

@@ -34,12 +34,17 @@ struct SettingsView: View {
                 Section {
                     LabeledSlider(title: "最大迭代 it/s", value: $draft.maxItersPerSecond, range: 5...240, format: "%.0f")
                     LabeledSlider(title: "训练可用 GPU 比例", value: $draft.gpuBudget, range: 0.3...0.9, format: "%.2f")
+                    Toggle("自适应训练预算（画面不掉帧时多训练，v9）", isOn: $draft.adaptiveTrainBudget)
+                    Stepper("扫描时训练排队的命令缓冲 \(draft.liveMaxInflight)（1 = v8.0）", value: $draft.liveMaxInflight, in: 1...3)
                     Toggle("暂停后继续精修（所有关键帧）", isOn: $draft.refineWhenPaused)
                     Toggle("随机背景训练（防止用透明冒充暗色）", isOn: $draft.randomBackground)
                     Toggle("稀疏 tile 训练（只训练误差还大的 tile，每 8 次全图一次）", isOn: $draft.sparseTraining)
                     LabeledSlider(title: "稀疏训练：tile 误差阈值", value: floatBinding(\.sparseTileError),
                                   range: 0.01...0.1, format: "%.2f")
                     LabeledSlider(title: "深度损失权重", value: floatBinding(\.depthWeight), range: 0...1, format: "%.2f")
+                    LabeledSlider(title: "旧关键帧回放比例（防接缝）", value: floatBinding(\.kfReplayShare), range: 0...0.8, format: "%.2f")
+                    LabeledSlider(title: "面元最大长宽比（去毛刺，1 = 不限）", value: floatBinding(\.maxSurfelAniso), range: 1...10, format: "%.1f")
+                    LabeledSlider(title: "法线对齐 TSDF 阈值 °（0 = 关）", value: floatBinding(\.tsdfNormalSnapDeg), range: 0...89, format: "%.0f")
                     LabeledSlider(title: "位置学习率 ×1e-4", value: scaledBinding(\.lrPos, 1e4), range: 0.5...10, format: "%.1f")
                     Stepper("裁剪间隔 \(draft.pruneInterval) it", value: $draft.pruneInterval, in: 50...1000, step: 50)
                 } header: { Text("优化") }
@@ -49,7 +54,10 @@ struct SettingsView: View {
                                   range: 1.0...10, format: "%.1f")
                     LabeledSlider(title: "体素 / 像素足迹", value: floatBinding(\.footprintFactor), range: 1...3, format: "%.1f")
                     Toggle("平面/弱纹理区域用大高斯（RTG 风格）", isOn: $draft.largePlanarGaussians)
+                    Stepper("平坦平面加粗级数 \(draft.flatPlanarCoarsen)（天花板/墙；v8.3 为 2）",
+                            value: $draft.flatPlanarCoarsen, in: 0...2)
                     LabeledSlider(title: "颜色误差加点阈值", value: floatBinding(\.densifyColorErr), range: 0.05...0.4, format: "%.2f")
+                    LabeledSlider(title: "颜色加点需深度一致 cm（防重影，0 = 关）", value: scaledBinding(\.colorSeedDepthTol, 100), range: 0...5, format: "%.1f")
                     Toggle("训练时剔除被 LiDAR 表面遮挡的高斯", isOn: $draft.cullOccluded)
                     Toggle("LiDAR 低置信度处也补点（暗色/反光表面）", isOn: Binding(
                         get: { draft.densifyFallbackConfidence >= 0 },
@@ -68,6 +76,12 @@ struct SettingsView: View {
                     Toggle("校验也用于低置信度补点", isOn: $draft.seedVerifyFallback)
                         .disabled(!draft.seedVerify)
                     Toggle("TSDF 融合清除浮空点（多帧 LiDAR 一致认为是空的地方）", isOn: $draft.tsdfCarve)
+                    Picker("融合深度加点（v9，实验）", selection: $draft.fusedSeeding) {
+                        Text("关").tag(0)
+                        Text("补洞").tag(1)
+                        Text("补洞+去噪").tag(2)
+                    }
+                    .disabled(!draft.tsdfCarve)
                     HStack {
                         Button("v4.0 默认") {
                             draft.voxelMin = 0.006
@@ -109,7 +123,23 @@ struct SettingsView: View {
                     Toggle("飞点过滤（深度跳变处两侧之间的 LiDAR 点不加点）", isOn: Binding(
                         get: { draft.mixedFilterRadius > 0 },
                         set: { draft.mixedFilterRadius = $0 ? 2 : 0 }))
+                    Toggle("先跟踪后建图（新关键帧先对齐地图再加点，防回扫重影，v9）", isOn: $draft.trackBeforeMap)
+                    if draft.trackBeforeMap && engine.stats.tbmTried > 0 {
+                        Text(String(format: "对齐 %d/%d 帧 · 平均 %.1f ms · 最近 %.1f ms · 平均修正 %.0f mm",
+                                    engine.stats.tbmAccepted, engine.stats.tbmTried, engine.stats.tbmMeanMs,
+                                    engine.stats.tbmLastMs, engine.stats.tbmMoveMm))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Toggle("回环闭合（回到老地方时用 LiDAR 对齐老地图，新关键帧接上，防回原点重影，v9.3）", isOn: $draft.loopClosure)
+                    if draft.loopClosure && engine.stats.loopTried > 0 {
+                        Text(String(format: "回环 %d/%d 次 · 最近 %.0f ms · 最近修正 %.0f mm %.1f°",
+                                    engine.stats.loopAccepted, engine.stats.loopTried, engine.stats.loopLastMs,
+                                    engine.stats.loopLastMm, engine.stats.loopLastDeg))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
                     Toggle("关键帧位姿精修（ARKit 位姿 + 6 自由度修正）", isOn: $draft.poseRefine)
+                    LabeledSlider(title: "位姿修正上限 cm（防重影，0 = 不限）", value: scaledBinding(\.poseMaxT, 100), range: 0...5, format: "%.1f")
+                    LabeledSlider(title: "位姿修正上限 °", value: floatBinding(\.poseMaxRDeg), range: 0...3, format: "%.1f")
                     Toggle("曝光补偿（每关键帧增益/偏置）", isOn: $draft.exposureComp)
                     Toggle("运动模糊门限（等更清晰的一帧再做关键帧）", isOn: $draft.kfBlurGate)
                     LabeledSlider(title: "允许模糊 px（以裁剪训练图为准）", value: floatBinding(\.kfMaxBlurPx), range: 0.5...5, format: "%.1f")
@@ -151,36 +181,22 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle("每面片 4×4 局部纹理（GStex，替代细节点小球）", isOn: $draft.useSurfelTex)
-                    LabeledSlider(title: "纹理学习率", value: floatBinding(\.lrTex), range: 0.002...0.05, format: "%.3f")
-                        .disabled(!draft.useSurfelTex)
                     LabeledSlider(title: "2DGS 射线-平面深度失真权重（0 = 关）", value: floatBinding(\.distWeight),
                                   range: 0...0.5, format: "%.2f")
                     Toggle("覆盖加权归一化深度损失（消除低透明深度偏置）", isOn: $draft.normDepthLoss)
-                    HStack {
-                        Button("v7.0 默认（2DGS+纹理）") {
-                            draft.useSurfelTex = true
-                            draft.lrTex = 0.015
-                            draft.distWeight = 0.15
-                            draft.normDepthLoss = true
-                            draft.detailSeeds = false
-                            draft.hrTraining = true
-                            draft.poseRefine = true
-                            draft.voxelMin = 0.008
-                            draft.densifyScaleFactor = 0.75
-                            draft.initOpacity = 0.4
-                        }
-                        Spacer()
-                        Button("纯 2DGS（关纹理对比）") {
-                            draft.useSurfelTex = false
-                            draft.distWeight = 0.15
-                            draft.normDepthLoss = true
-                            draft.detailSeeds = false
-                        }
+                    Button("2DGS 默认") {
+                        draft.distWeight = 0.15
+                        draft.normDepthLoss = true
+                        draft.detailSeeds = false
+                        draft.hrTraining = true
+                        draft.poseRefine = true
+                        draft.voxelMin = 0.006
+                        draft.densifyScaleFactor = 0.75
+                        draft.initOpacity = 0.4
                     }
                     .buttonStyle(.bordered)
-                } header: { Text("v7.0：2DGS 真平面求交 + 4×4 局部纹理") } footer: {
-                    Text("高斯面片用射线与平面的交点渲染。每个面片的 4×4 局部纹理从相机取色，并在扫描时持续优化。")
+                } header: { Text("2DGS 真平面求交") } footer: {
+                    Text("高斯面片用射线与平面的交点渲染。v8.3 起去掉了每面片 4×4 局部纹理：省下的显存用于更多面片（17 Pro：75 万 → 200 万），实时画面更流畅。")
                 }
 
                 Section {
@@ -202,7 +218,22 @@ struct SettingsView: View {
                     LabeledSlider(title: "深度着色上限 m", value: floatBinding(\.depthRangeMax), range: 1...8, format: "%.1f")
                     Toggle("视角几乎不动时复用上一帧排序", isOn: $draft.displaySortReuse)
                     Toggle("分块视锥剔除（每 256 个高斯一个包围盒）", isOn: $draft.displayChunkCull)
+                    LabeledSlider(title: "侧视淡出阈值 |cos|（去毛刺，0 = 关）", value: floatBinding(\.displayGrazingCos), range: 0...0.2, format: "%.2f")
+                    LabeledSlider(title: "实时/驾驶视角侧视淡出 |cos|（0 = 关）", value: floatBinding(\.liveGrazingCos), range: 0...0.1, format: "%.3f")
+                    Toggle("无法线的新面片朝向相机（防边缘毛刺）", isOn: $draft.seedFaceCamera)
                 } header: { Text("显示") }
+
+                Section {
+                    Toggle("高斯诞生动画（发光点弹开，青色渐变到真实颜色）", isOn: $draft.birthAnimation)
+                    Toggle("现实↔高斯传送门（相机/扫描视图长按）", isOn: $draft.portalReveal)
+                    Picker("传送门形状", selection: $draft.portalStyle) {
+                        ForEach(PortalStyle.allCases) { Text($0.title).tag($0.rawValue) }
+                    }
+                    .disabled(!draft.portalReveal)
+                    Toggle("画圈进入丛林（相机/扫描视图单指画圆，捏合松开进入）", isOn: $draft.jungleRift)
+                } header: { Text("演示特效") } footer: {
+                    Text("诞生动画只作用于最近几秒新生成的高斯。传送门只在按住时额外渲染一次高斯；切换到「渲染」视图时会从屏幕中心展开一次。")
+                }
 
                 Section {
                     Toggle("记录数据集（关键帧 JPEG + LiDAR 深度 + ARKit 位姿）", isOn: $draft.recordDataset)

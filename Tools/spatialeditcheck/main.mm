@@ -206,8 +206,6 @@ int main(int argc, const char **argv) {
                        [e setBytes:&zero length:4 atIndex:8];
                        [e setBytes:&zero length:4 atIndex:9];
                        [e setBytes:&echo length:sizeof(echo) atIndex:10];
-                       [e setBuffer:visible offset:0 atIndex:15];   // v8.1 index-mode inputs (unused in direct mode)
-                       [e setBuffer:visible offset:0 atIndex:16];
                        if (editing) {
                            [e setBytes:&u length:sizeof(u) atIndex:12];
                            [e setBuffer:meta offset:0 atIndex:13];

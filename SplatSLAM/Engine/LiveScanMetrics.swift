@@ -162,6 +162,14 @@ final class LiveScanMetrics {
         values["carGrounded"] = stats.carGrounded
         values["carProbeSamples"] = stats.carProbeSamples
         values["targetFPS"] = targetFPS
+        values["tbmTried"] = trainer.tbmTried          // v9 track-before-map
+        values["tbmAccepted"] = trainer.tbmAccepted
+        values["tbmLastMs"] = trainer.tbmLastMs
+        values["tbmMeanMs"] = trainer.tbmMeanMs
+        values["tbmMoveMm"] = trainer.tbmMoveMm
+        values["loopTried"] = trainer.loopTried
+        values["loopAccepted"] = trainer.loopAccepted
+        values["loopLastMs"] = trainer.loopLastMs
         values["liveEWA"] = stats.liveEWA
         values["displayReuseFraction"] = stats.displayReuseFraction
         values["displayVisibleChunks"] = stats.displayVisibleChunks

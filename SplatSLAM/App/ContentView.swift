@@ -87,6 +87,22 @@ struct ContentView: View {
                 PlaceGuide(engine: engine, tint: fieldLime)
             }
 
+            // v8.6 jungle rift hint
+            TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                if let hint = engine.riftHint {
+                    VStack {
+                        Text(hint)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .padding(.top, 64)
+                        Spacer()
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+
             if engine.workspace == .lighting {
                 GeometryReader { geometry in
                     TimelineView(.animation(minimumInterval: 1.0 / 24)) { _ in

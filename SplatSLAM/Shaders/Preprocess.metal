@@ -60,6 +60,7 @@ kernel void preprocess_forward(device const GaussianParams* gaussians [[buffer(0
                                device uint4* tileRects                [[buffer(3)]],
                                device uint* tilesTouched              [[buffer(4)]],
                                device const float* tileMaxDepth       [[buffer(5)]],
+                               device const float* shParams           [[buffer(6)]],
                                uint i [[thread_position_in_grid]])
 {
     if (i >= cam.numGaussians) return;
@@ -100,7 +101,24 @@ kernel void preprocess_forward(device const GaussianParams* gaussians [[buffer(0
     ps.h0 = float4(s.h00, s.h01, s.h02, zFront);
     ps.h1 = float4(s.h10, s.h11, s.h12, s.k2);
     ps.h2 = float4(s.h20, s.h21, s.h22, s.opacity);
-    ps.color = float4(g.color.x, g.color.y, g.color.z, 0.0f);
+    // v9 Phase 2b: color.w carries the conservative pixel row range (k-sigma ellipse + low-pass circle, the same AABB
+    // as the tile rect) as half2, so render_forward / render_backward can skip a whole SIMD-group (two pixel rows)
+    // that the surfel cannot touch.
+    float3 rgb = float3(g.color.x, g.color.y, g.color.z);
+    if (cam.useSH != 0u && g.color.w > 0.5f) {
+        // v9 experiment: degree-1 view-dependent colour (3DGS basis), from the camera centre to the surfel
+        float3 camPos = -(cam.row0.xyz * cam.row0.w + cam.row1.xyz * cam.row1.w + cam.row2.xyz * cam.row2.w);
+        float3 d = normalize(float3(g.posOpacity.x, g.posOpacity.y, g.posOpacity.z) - camPos);
+        float3 Y = SP_SH_C1 * float3(-d.y, d.z, -d.x);
+        uint b = i * uint(SP_SH_FLOATS);
+        for (uint c = 0u; c < 3u; ++c) {
+            rgb[c] += shParams[b + c] * Y.x + shParams[b + 3u + c] * Y.y + shParams[b + 6u + c] * Y.z;
+        }
+        rgb = clamp(rgb, 0.0f, 1.0f);
+    }
+    ps.color = float4(rgb.x, rgb.y, rgb.z,
+                      as_type<float>(half2(half(clamp(floor(s.yMin) - 1.0f, -60000.0f, 60000.0f)),
+                                           half(clamp(ceil(s.yMax) + 1.0f, -60000.0f, 60000.0f)))));
     projected[i] = ps;
     tileRects[i] = uint4(uint(x0), uint(y0), uint(x1), uint(y1));
     tilesTouched[i] = touched;
