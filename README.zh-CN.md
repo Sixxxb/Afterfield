@@ -1,102 +1,192 @@
-# AFTERFIELD
+<div align="center">
 
-在 iPhone 上看见高斯地图随着扫描长出来，再走进刚拍下的空间。采集、优化、漫游和录屏都在设备上完成。
+<img src="media/icon.png" width="96" alt="Afterfield 应用图标">
 
-[打开 Xcode 工程](Afterfield.xcodeproj) · [扫描时点选](Demo/Afterfield-Echo-Live.png) · [第二个角度确认](Demo/Afterfield-Echo-Confirmed.png) · [纯渲染扫描真机截图](Demo/Afterfield-Live-Map.png) · [新版桌面重建](Demo/Afterfield-Desk-Review.png) · [真机漫游起点](Demo/Afterfield-Walk-iPhone.png) · [移动后的同一份地图](Demo/Afterfield-Walk-room.png) · [Apple 接口调研与实验](docs/APPLE-SPATIAL.md) · [v7 技术记录](README-v7.md)
+# Afterfield
 
-## 场景工具
+**完全在 iPhone 上运行的实时 3D 高斯泼溅（3DGS）SLAM。**
 
-扫描时可打开 **Play**，在新建的高斯地图上投放和驾驶微型车。完成扫描后，通过 **Edit** 选取、移动、旋转、复制或擦除物体，通过 **Light** 切换暖阳、夜景或手电。[操作与测试](docs/SCENE-TOOLS.md)
+扫描房间，看着高斯地图随你的移动一点点长出来，然后走进你刚刚拍下的空间。<br>
+跟踪、在线训练和渲染全部在手机上完成，不上传任何数据到服务器。
 
-## 空间交互
+[![iOS 17+](https://img.shields.io/badge/iOS-17%2B-black?logo=apple)](#编译运行)
+[![Swift](https://img.shields.io/badge/Swift-5-F05138?logo=swift&logoColor=white)](SplatSLAM/)
+[![Metal](https://img.shields.io/badge/Metal-hand--written%20shaders-8A8A8A?logo=apple)](SplatSLAM/Shaders/)
+[![LiDAR](https://img.shields.io/badge/requires-LiDAR-B7F34A)](#编译运行)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-开始扫描后，点底部的 **Effects** 打开空间特效。扫描时直接与正在生成的地图互动；完成扫描后，在高斯漫游视角也可以使用同一组控件。
+[**发布视频**](media/afterfield-keynote-16x9.mp4) · [竖屏 9:16 版](media/afterfield-keynote-9x16.mp4) · [结果](#结果) · [工作原理](#工作原理) · [编译运行](#编译运行) · [工程日志](docs/v9/PLAN.md) · [English](README.md)
 
-| 模式 | 操作与反馈 |
+https://github.com/user-attachments/assets/cecc2435-432f-4f9a-93a4-6c896832b834
+
+</div>
+
+<table>
+<tr>
+<td width="42%" align="center"><img src="media/camera-vs-3dgs.gif" width="100%" alt="滑窗对比：左边是 iPhone 相机画面，右边是同一位姿下的 Afterfield 3DGS 渲染"></td>
+<td>
+
+**滑窗左侧：** iPhone 相机画面。<br>
+**右侧：** 同一位姿下渲染出的高斯地图。
+
+宿舍书桌的一次手持扫描，一镜到底：
+
+- 58 秒，51 个关键帧，相机轨迹 4.6 米
+- 188,866 个高斯，边扫边训练
+- 对比相机画面 PSNR **23.2 dB** / SSIM **0.83**
+- 渲染深度与 LiDAR 相差 **2.5 cm** 以内
+
+[原分辨率 MP4](media/camera-vs-3dgs.mp4) · [逐关键帧日志](media/eval-dorm-scan.txt)
+
+</td>
+</tr>
+</table>
+
+## 亮点
+
+- **手机上的实时 3DGS 建图。** 每个新关键帧由 LiDAR 播种，经可微 Metal 光栅器训练，在你还在扫描时就以 60 Hz 显示出来。新高斯出现时会有一段短暂的"诞生"动画，让你看到地图正在哪里生长。
+- **抗漂移的跟踪。** ARKit 提供视觉惯性位姿。Afterfield 再把每个关键帧对齐到地图上（4 自由度 track-before-map，保留 ARKit 的重力方向），并用 LiDAR 点到面 ICP 与旧关键帧做回环。回环必须先通过第二条边一致性检查和光度检查，才会被采纳。
+- **现实 ↔ 高斯传送门。** 在相机画面上长按，就能打开一扇窗，看到与真实场景对齐的实时高斯地图。在空中画一个圈，会打开一道通往程序生成的 20 万高斯丛林的裂隙，它会固定在你的房间里。
+- **走进去看。** *Orbit* 让相机绕着结果飞行，*Walk* 把手机变成相机，*Play* 让你在自己的书桌上开一辆玩具车。Wave、Fold、Vortex 特效会让真实表面弯曲变形。
+- **开放格式。** 可导出标准 3DGS `.ply`，也可导出数据集（关键帧、LiDAR 深度、优化后与原始 ARKit 位姿），能直接在 gsplat、nerfstudio 或 Brush 中训练。
+
+## 结果
+
+所有数字都来自 iPhone 17 Pro 上的真实采集。日志和生成这些数字的脚本都在仓库里。
+
+### 一次扫描，与相机画面对比
+
+| | |
 |---|---|
-| **Normal** | 显示原始地图。扫描时点选桌沿可用 Echo 检查覆盖。 |
-| **Wave** | 轻点画面，或在首次选中时允许麦克风并拍手。青色波前和紫色尾缘从镜头前方 30 cm 向外掠过实物表面。最多叠加四道波。切出该模式会释放麦克风。 |
-| **Vortex** | 按住想扭曲的位置约 0.35 秒，旋涡会在手指下逐渐收紧。松手后场景回弹。扫描时用当前 LiDAR 定位，漫游时用虚拟视线寻找已观测的最近表面，缺少深度时取视线前方 1.2 m。 |
-| **Fold** | 面向房间深处切入，前方 1 m 以外的地面、桌面或墙体逐渐上卷。曲率滑条范围为 0–0.65，折线留在选中时的世界位置，可以绕过去看。 |
+| 采集 | 手持，58 秒，轨迹 4.6 米，51 个关键帧，宿舍书桌，室内灯光 |
+| 地图 | 188,866 个高斯 |
+| 光度 | PSNR **23.2 dB**，SSIM **0.83**，960×720（训练视角，导出地图用 CPU 孪生版本重新渲染） |
+| 几何 | 渲染深度 vs. LiDAR：平均绝对误差 **2.5 cm** |
+| 位姿 | 优化后 vs. 原始 ARKit：中位数 **12 mm / 0.57°** |
 
-隐藏界面后仍能轻点发波或按住开漩涡。录屏沿用原有的无声视频输出。麦克风用于计算声音瞬态，导出的 PLY 保留扫描几何。[真机扫描中的三个效果](Demo/Afterfield-Spatial-FX-iPhone.png) · [同机位四种模式的 Metal 对照](Demo/Afterfield-Spatial-FX-Metal.png) · [实现和性能记录](docs/SPATIAL-FX.md)
+<p align="center">
+  <img src="media/real-vs-render.jpg" width="49%" alt="相机关键帧与同一位姿下的 3DGS 渲染">
+  <img src="media/trajectory-topdown.png" width="49%" alt="高斯地图俯视图，叠加 ARKit 与优化后的轨迹">
+</p>
 
-## 扫描、标点、漫游
+### 回环与位姿优化
 
-| 想做什么 | 操作 |
+在 Mac 上用真实引擎回放录制的扫描（[`Tools/replay`](Tools/replay/)），每第 8 个关键帧留出作为测试视角。完整表格见 [docs/v9/PLAN.md](docs/v9/PLAN.md) §13–14。
+
+| 改动 | 指标 | 之前 | 之后 |
+|---|---|---:|---:|
+| LiDAR ICP 回环 | 重访旧区域视角的 PSNR | 19.62 dB | **22.93 dB** |
+| | 这些视角中的双层表面比例 | 18.4 % | **14.9 %** |
+| | 重访处 SIFT 重投影误差（中位数） | 21.3 px | **2.6 px** |
+| 4 自由度代替 6 自由度 track-before-map | 留出视角 PSNR | 19.47 dB | **19.78 dB** |
+| | 重访处 SIFT 误差（p90） | 20.6 px | **3.9 px** |
+
+### 速度
+
+| | |
 |---|---|
-| 看着地图长出来 | 竖持带 LiDAR 的 iPhone，点 **Start scan**。扫描直接进入 **Live Gaussian Map**，新建面片直接显示重建颜色。缺少观测的位置保留背景。点 **Camera** 看实拍与测点，点 **Map** 回到建图。 |
-| 检查桌沿是否还需要补扫 | 扫描时直接点纯高斯地图上的桌沿。Echo 在实测的三维位置发出短暂波纹，根据最近 16 张带原始 LiDAR 深度的关键帧检查这个位置。只有一个机位时，沿桌沿横移几步，将目标保持在镜头里；8 秒内测到第二个角度会再次亮起。两条视线须至少相差 8°。 |
-| 标记一处地点 | 扫描时把画面中心对准能测到深度的表面，点 **⋯ → Mark center as place**。路标显示地点编号和到表面的距离，目标离开画面时有方向箭头。一次扫描最多八处。 |
-| 自由漫游 | 点 **Finish scan** 后停在纯高斯视角，点 **Play orbit** 才开始绕拍。**Orbit** 模式下单指绕物旋转，双指平移，捏合调远近，双指扭转可扶正画面。点 **Walk** 后转动手机就能看向其他方向，保留手势移动到的位置。双指仍可平移、前进、后退或扭转。点菜单里的 **Level horizon** 一键扶正，双击画面回到手机当前取景位置。 |
-| 回到已拍过的视角 | 点 **⋯ → Places → Place 1** 等已标地点，虚拟相机会回到标记时的取景位置。路标随本次地图保留，清除或结束 App 进程会丢失。 |
-| 打开表面粒子和手势 | 在浏览时通过 **⋯ → Surface lights** 点亮面片，或打开 **Palm controls orbit**。将张开的手掌在后置镜头前停约一秒，触发绕拍播放/暂停，放下后可再次触发。点击画面隐藏或恢复控件。 |
-| 保存视频或模型 | 右上圆形录屏键录制无声 H.264 MP4，**⋯ → Share recording** 分享。**Export 3D model** 导出标准 3DGS PLY，包含高斯基色、位置、尺度、旋转和透明度。App 内的局部纹理和灯效可以用录屏保留。 |
+| 训练一步 | 15 万高斯、384×288 下 **16.1 ms**（反向传播占 58 %，Adam 占 14 %） |
+| Track-before-map | 设备上每个关键帧 **24.6 ms** GPU 时间 |
+| 回环 ICP | 50–96 ms，在后台队列运行，从不占用渲染路径 |
+| 实时显示 | 扫描时实际 **59.6 FPS**（13.6 万高斯，P95 帧间隔 17 ms） |
+| 首帧地图 | 按下 *Start scan* 后 0.17 秒 |
 
-## 实时显示
+训练和显示共用一块 GPU。自适应预算会把每秒中显示用不到的时间都交给训练，所以帧率稳定，地图也在持续学习。
 
-纯地图扫描从第一张建图画面开始使用和回看相同的逐像素面片投影及 4×4 局部纹理。屏幕按 60 Hz 请求刷新，默认内部线性渲染比例为 0.60。若详细绘制持续占用超过约四分之三的显示帧预算，本次扫描会切换到 4-ok 来源的轻量 EWA，下一次扫描再从详细纹理开始。Play 的实时视角沿用轻量 EWA。两条路径共享同一张在线地图。实际送屏和相机观测频率分别记录。[扫描和回看同机位对照](Demo/live-texture-ab.png) · [纹理与耗时数据](Demo/live-texture-ab.json)
+**已知局限。** 屏幕、镜子、反光和黑色表面会模糊或缺失。相机没看到的区域会刻意留空。距离相机超过约 2 米，或扫描超过约 70 个关键帧时，质量会下降。
 
-M4 同图对照用了 32 万个高斯、相同位姿、1206×2622 的目标画幅。在 65% 内部线性比例下，详细面片与轻量椭圆的 GPU 中位耗时分别为 **7.70 和 4.12 ms**，P95 为 **9.02 和 4.88 ms**，包含排序和合成。iPhone 上的跟踪、在线训练和热状态需要另行实测。
+## 工作原理
 
-## 成像与画质
+```mermaid
+flowchart LR
+  A[ARKit 帧<br/>位姿 · RGB · LiDAR] --> B[关键帧筛选<br/>8 cm / 8° · 模糊检查]
+  B --> T[Track-before-map<br/>4-DoF 光度对齐]
+  T --> C[播种 + 增密<br/>体素哈希 · TSDF 雕刻]
+  C --> D[在线训练<br/>分块光栅化 · RGB-D 损失 · 稀疏 Adam]
+  D --> E[(高斯地图)]
+  B -.-> L[回环<br/>LiDAR ICP · 第二条边 + 光度门限]
+  L -. 位姿修正 .-> T
+  E --> F[实时显示<br/>EWA 泼溅 · 基数排序 · 排序复用]
+  F --> G[60 Hz MTKView]
+  F -. GPU 负载决定训练预算 .-> D
+```
 
-ARKit 提供位姿、相机内参、RGB 图、LiDAR 深度和置信度。Metal 光栅器使用有方向的高斯面片，计算视线与面片的交点，并用关键帧在线优化每个面片的 4×4 局部颜色纹理。每个纹素投影取色时都会检查深度和遮挡，避免桌子边缘串入后面墙面的颜色。
+| 阶段 | 做什么 | 代码 |
+|---|---|---|
+| 跟踪 | ARKit 视觉惯性位姿。每个关键帧只在偏航和平移上对齐到当前地图，保留 ARKit 的重力方向。 | `Engine/SLAMEngine.swift`、`Engine/MapTrainer.swift` |
+| 回环 | 相机回到旧关键帧附近时，后台运行 LiDAR 点到面 ICP。只有第二个旧关键帧也认可、且修正后的视角渲染得更好，回环才会被采纳。它修正新关键帧，然后雕刻掉漂移的那一层。 | `Engine/LoopClosure.swift` |
+| 建图 | 新高斯通过体素哈希由 LiDAR 播种，多视角检查和 TSDF 自由空间雕刻去除漂浮物。 | `Engine/MapTrainer.swift`、`Shaders/MapOps.metal`、`Engine/TSDFVolume.swift` |
+| 优化 | 384×288 的可微分块光栅器，在独立队列上运行。光度 + 深度损失，稀疏 Adam 跳过未被触及的高斯。 | `Engine/TrainingRasterizer.swift`、`Shaders/Rasterize.metal`、`Shaders/Optimize.metal` |
+| 显示 | 每帧投影、GPU 基数排序（相机小幅移动时复用）、扫描时用 EWA 泼溅；回看时用拟合四边形面元。 | `Engine/DisplayRenderer.swift`、`Engine/DisplaySortReuse.swift`、`Shaders/LegacyLive.metal`、`Shaders/Display.metal` |
+| 特效 | 诞生动画、传送门、丛林裂隙、玩具车、表面特效 | `Engine/RevealEffects.swift`、`Engine/RiftPortal.swift`、`Engine/JungleScene.swift`、`Engine/Playground*.swift`、`Engine/SpatialFX.swift` |
 
-默认从每个 ARFrame 读取 RGB、内参、位姿和平滑 LiDAR，缺少平滑深度时回退到该帧的原始测量。恢复 v7 的 8 mm 最细体素，普通面片最小切向标准差为 6 mm。无观测远景和默认平滑链路的缺测位置留空。薄边、反光和未覆盖区域仍可能缺失。
+## 技术栈
 
-整帧在线训练为 384×288。960×720 亮度与色度副本来自同一帧同一次曝光，用于训练 384×288 局部窗口。扫描链路已移除独立高清曝光、模型推理等待、预测几何和模型选区训练。旧模型和研究用 Swift 实现归档于 `Tools/depth-reference`。
+- **Swift + Metal，约 1.9 万行**（Swift 1.35 万行，Metal/C 头文件 5.4 千行）。训练、排序、渲染和特效全部是手写的 Metal 计算与渲染着色器。
+- **只用 Apple 框架。** ARKit（位姿、LiDAR 深度、锚点）、Metal / MetalKit、SwiftUI、Vision（手势）、AVFoundation（录制、麦克风）、Core Image。没有任何第三方依赖。
+- **同一套引擎跑在 Mac 上。** [`Tools/replay`](Tools/replay/) 把 App 自己的 `MapTrainer` 和着色器编译成 macOS 命令行工具，回放录制的扫描，输出留出视角 PSNR、SSIM、深度误差和耗时。App 里的每个默认参数都是这样选出来的。
+- **CPU 孪生版本。** [`Tools/sim/splatsim.cpp`](Tools/sim/) 是后端的 C++/OpenMP 副本，与着色器共享逐高斯的数学（`Shaders/SplatMath.h`）。它可以重新渲染导出的地图，回放 ICL-NUIM、Redwood 或 App 导出的数据集。
+- **主机端检查**：梯度、排序、EWA 投影和帧节奏的检查不需要手机就能运行（[`Tools/run_checks.sh`](Tools/run_checks.sh)）。
 
-## 本轮基线验证
+## 目录结构
 
-iPhone 17 Pro 在 28.45 秒内建出 136,637 个高斯并执行 692 次训练。实际送屏 59.61 FPS，P95 间隔 17 ms，最长 33.34 ms。全程系统热状态为 fair。回看中部分反光物和物体边缘仍有模糊。[逐秒实测](Demo/live-scan-baseline-60.jsonl) · [本轮真机回看](Demo/Afterfield-baseline-review.png)
+```
+SplatSLAM/
+  App/        SwiftUI 界面、设置、手势、应用内录屏
+  Engine/     SLAM 引擎：跟踪、回环、训练、显示、特效
+  Shaders/    Metal 内核（光栅器、优化器、排序、TSDF、显示）+ 共享头文件
+Tools/
+  replay/     在录制的扫描上运行真实引擎（macOS）、评测脚本
+  sim/        后端的 CPU 孪生版本
+  democut/    生成本 README 媒体素材的脚本
+  *check/     主机端单元检查
+docs/         设计笔记和工程日志（v9/PLAN.md）
+Demo/         上述数字背后的设备日志和截图
+media/        README 媒体素材
+```
 
-[固定地图与真机验收报告](docs/BASELINE.md) · [两个机位对照图](Demo/render-baseline-fixed-view.png) · [固定地图像素差](Demo/render-baseline-fixed-view.json)
+## 编译运行
 
-## 之前版本的真机记录
+需要 Xcode 16 或更高版本，以及一台 iOS 17 或更高版本、**带 LiDAR** 的 iPhone 或 iPad Pro。不支持模拟器，因为 ARKit 深度需要真机硬件。
 
-iPhone 17 Pro 在系统报告严重热状态时做了两次纯地图扫描，均选择 30 Hz。以下帧间隔取自 Metal 实际送屏回调。两次手持取景及地图覆盖不同。
+1. 打开 `Afterfield.xcodeproj`。
+2. 在 *Signing & Capabilities* 中选择你自己的 Team，并修改 Bundle Identifier。
+3. 在真机上编译运行。
 
-| 热机扫描 | 时长 / 地图面片数 | 实际平均 FPS | 帧间隔 P95 | 超过 50 ms 的间隔 |
-|---|---|---:|---:|---:|
-| 仅详细面片 | 29.40 秒 / 120,741 | 26.19 | 67 ms | 111 / 769（14.4%） |
-| 启用轻量椭圆 | 27.17 秒 / 116,649 | 29.26 | 50 ms | 21 / 794（2.6%） |
+用 XcodeGen 重新生成工程：`brew install xcodegen && xcodegen generate`。
 
-两轮均关闭自动高清取帧和 Core ML。轻量扫描中，首个采样在 0.25 秒已可见地图，19 个关键帧、308 次训练更新；10 次 Echo 检查取得可靠深度，一次在后续移动中确认第二个角度。默认相机格式为 1920×1440、60 Hz，这段热机扫描实际收到约 29.7 个正常跟踪的相机帧/秒。机内渲染比例为屏幕宽高的约七成。最慢一次送屏间隔为 70.85 ms。[实际送屏帧率与地图规模曲线](Demo/live-frame-pacing.png) · [详细绘制实测](Demo/live-scan-thermal-detail.jsonl) · [轻量绘制实测](Demo/live-scan-ewa.jsonl) · [真机界面](Demo/Afterfield-Echo-Live.png)
+**扫描建议。** 选择 0.5–2 米外的桌面或房间一角，光线均匀。慢慢移动（约 0.2–0.3 m/s），绕主体走一圈，回到起点结束。按下 *Finish scan* 后等几秒再开始浏览。
 
-短暂冷却后，系统仍处于严重热状态。另一次轻量扫描持续 20.20 秒，共 137,243 个高斯、592 帧，平均 29.30 FPS，P95 仍为 50 ms。超过 50 ms 的间隔有 11 / 591 个。[热机复测](Demo/live-scan-ewa-repeat.jsonl)
+### 在 Mac 上评测
 
-停止相机和应用约 3 分 10 秒后再次启动，系统全程仍报告严重热状态。期间实际送屏 549 帧 / 18.59 秒（29.53 FPS），建成 87,589 个高斯，12 次点选取得有效深度，3 次由后续机位自动确认第二个角度。此次测试仍属于热机结果，常温下持续 60 FPS 还缺真机验证。[复测原始记录](Demo/live-scan-after-cooldown.jsonl) · [确认时真机截图](Demo/Afterfield-Echo-Confirmed.png)
-
-### 历史对照
-
-
-- **上一版开启深度预测和自动高清曝光的真机实测**。iPhone 17 Pro 对桌面扫描 23.11 秒，实际显示 658 帧（28.47 FPS），首次看到地图的采样在 0.25 秒。28 个关键帧生成 128,679 个高斯面片，8 张独立曝光的 4032×3024 照片进入建图。内部线性渲染比例中位为 88.0%，最低为 68.8%。16 次预测及时返回，6 帧可供几何校验，改写位置数为 0，9 次高清纹理更新实际使用了模型选中的轮廓。设备在测试中处于轻度热状态。[桌面回看截图](Demo/Afterfield-Desk-Review.png) · [逐秒统计](Demo/live-scan-final.jsonl)
-- 这次桌面扫描共取得 12 个同机位画质样本。视野覆盖率的中位数为 96.2%，最低仅 22.0%；已覆盖区域的 PSNR 中位数为 18.34 dB，RGB 绝对误差中位数为 0.090（取值范围 0–1）。两次手机扫描的场景、时长、轨迹和地图大小均不同，不能据此计算同场景画质提升幅度。
-- 第一轮纯高斯扫描在 iPhone 17 Pro 上持续 56.61 秒。Metal 实际显示 1,629 帧，平均 28.78 FPS；启动后首次采样在 0.17 秒时已可见地图。累计 55 个关键帧、311,842 个高斯，自动接受 15 张 4032×3024 图像。40 次预测及时交给建图，14 个关键帧通过几何标定与条件检查，最终由模型改写距离的新增高斯数为 **0**。原先的自适应显示策略在这段扫描中的线性分辨率比例中位为 48.4%。[实际扫描画面](Demo/Afterfield-Live-Map.png) · [逐秒统计](Demo/live-scan-first-pass.jsonl)
-- iPhone 17 Pro 已安装并打开 Release 版。在一份包含 292,218 个高斯面片的重建上，核对了 Walk 界面，并通过拖动和缩放观察到视角变化。两张真机截图展示同一地图。截图也能看到尚未覆盖的黑边和模糊区域。[漫游起点](Demo/Afterfield-Walk-iPhone.png) · [移动后的视角](Demo/Afterfield-Walk-room.png)
-- 同一输入的 Mac Metal 回归中，在 384×288 合成场景的 3,072 条缺深度射线中，2,832 条恢复到了距真值 2.5 厘米以内。原算法在这些射线上恢复到正确位置的数量为 0。无视差、遮挡、深度跳变或互相矛盾的历史测量会阻止补洞。这个比例仅衡量受控测试场景。
-- M4 上以 1179×2556 画幅检查了扫描点层的遮挡、画面旋转和零深度输入，5,632 个候选点的独立点层耗时中位数为 0.42 毫秒。地点回访误差和高清帧的清晰度收益仍待同轨迹对照。手势分类已经用真实手势照片在 Mac 的 Vision 框架上验证。
-- 漫游已在真机操作。手掌控制和地点回访精度尚未逐项验收。
-
-## 构建与复现
-
-打开 Afterfield.xcodeproj，选择 Afterfield 和一台带 LiDAR 的 iOS 17 或更新版本真机。换用其他开发者账号时，在 Signing & Capabilities 选择自己的 Team 和可用的 Bundle Identifier。
+在设置里打开 *记录数据集*，扫描，然后点 *导出数据集*。之后：
 
 ```sh
-bash Tools/run_checks.sh
-bash Tools/ewacheck/check.sh
-bash Tools/spatialfxcheck/check-state.sh
-bash Tools/spatialfxcheck/check.sh
-bash Tools/capturecheck/check.sh
-bash Tools/spatialeditcheck/check.sh
-bash Tools/playgroundcheck/check.sh
-bash Tools/echocheck/check-display.sh
-bash Tools/pacingcheck/check.sh
-bash Tools/pacingcheck/check-display.sh
-bash Tools/texelseedcheck/check.sh ../SplatSLAM_v7.0/SplatSLAM/Shaders
-xcrun swiftc -O SplatSLAM/Engine/MathUtils.swift Tools/navigationcheck/main.swift -o /tmp/afterfield-navigationcheck
-/tmp/afterfield-navigationcheck
-xcrun swiftc -O SplatSLAM/Engine/MathUtils.swift SplatSLAM/Engine/SurfaceEcho.swift Tools/echocheck/main.swift -o /tmp/afterfield-echocheck
-/tmp/afterfield-echocheck
+bash Tools/replay/build.sh
+AFTERFIELD_METALLIB=$PWD/Tools/replay/.build/replay.metallib \
+  Tools/replay/.build/replay <dataset-dir> --holdout 8 --ipk 40   # 留出视角 PSNR / SSIM / 深度误差
+bash Tools/run_checks.sh                                         # 梯度、排序和着色器检查
 ```
+
+想用自己的扫描做出上面那样的相机 vs. 渲染滑窗，见 [`Tools/democut`](Tools/democut/README.md)。
+
+## 路线图
+
+- [x] iPhone 上的实时 3DGS 训练与显示
+- [x] LiDAR 回环，4 自由度 track-before-map
+- [x] 数据集录制 + Mac 回放，做客观评测
+- [ ] 每个版本发布时附上留出视角评测结果
+- [ ] 以关键帧为锚的子地图，让回环也能移动旧地图
+- [ ] 显示 LOD 和 Morton 排序分块，支持超过 100 万高斯的场景
+- [ ] 可选的云端精修，压缩后传回手机
+- [ ] 开放词汇高亮：说出一个词，点亮对应的高斯
+
+## 致谢
+
+Afterfield 借鉴了 [3D Gaussian Splatting](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/)（Kerbl 等，2023）、[2D Gaussian Splatting](https://surfsplatting.github.io/)（Huang 等，2024）、EWA splatting（Zwicker 等，2001），以及 [SplaTAM](https://spla-tam.github.io)、[MonoGS](https://github.com/muskie82/MonoGS)、[RTG-SLAM](https://github.com/MisEty/RTG-SLAM) 等高斯泼溅 SLAM 工作的思路。`Tools/depth-reference` 下归档的研究代码使用了 [Depth Anything V2](https://github.com/DepthAnything/Depth-Anything-V2)（Apache-2.0），仓库中不包含其权重。
+
+更早版本的技术记录见 [README-v7.md](README-v7.md)。
+
+## 许可证
+
+[MIT](LICENSE)
