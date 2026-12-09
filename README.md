@@ -17,6 +17,7 @@ Tracking, online training and rendering all run on the phone. Nothing goes to a 
 
 [**Launch video**](media/afterfield-keynote-16x9.mp4) · [9:16 version](media/afterfield-keynote-9x16.mp4) · [Results](#results) · [How it works](#how-it-works) · [Build](#build) · [Engineering log](docs/v9/PLAN.md) · [中文](README.zh-CN.md)
 
+<!-- Launch video: replace the poster below with a GitHub video attachment (drag media/afterfield-keynote-16x9.mp4 into the web editor) to play it inline. -->
 <a href="media/afterfield-keynote-16x9.mp4"><img src="media/launch-poster.jpg" width="720" alt="Afterfield launch video: click to play"></a>
 
 </div>
