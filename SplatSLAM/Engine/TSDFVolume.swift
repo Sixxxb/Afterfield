@@ -78,6 +78,11 @@ final class TSDFVolume {
         Int(counters.contents().load(fromByteOffset: Int(SP_TSDF_COUNT_OVERFLOW) * 4, as: UInt32.self))
     }
 
+    /// v8.2: surfel normals turned onto the fused surface by the last carve
+    var snappedLast: Int {
+        Int(counters.contents().load(fromByteOffset: Int(SP_TSDF_COUNT_SNAPPED) * 4, as: UInt32.self))
+    }
+
     var carvedLast: Int {
         Int(counters.contents().load(fromByteOffset: Int(SP_TSDF_COUNT_CARVED) * 4, as: UInt32.self))
     }
@@ -214,6 +219,38 @@ final class TSDFVolume {
         framesIntegrated += 1
     }
 
+    /// v9 Phase 1: the depth / confidence densify seeds from, from the field right after this frame was fused
+    /// (`encodeIntegrate` first, same camera). See `tsdf_fused_depth` in TSDF.metal for the two modes.
+    private lazy var fusedDepthPSO = ctx.pipeline("tsdf_fused_depth")
+    func encodeFusedDepth(_ enc: MTLComputeCommandEncoder, depth: MTLTexture, confidence: MTLTexture,
+                          outDepth: MTLTexture, outConfidence: MTLTexture, camToWorld: simd_float4x4,
+                          depthIntrinsics K: SIMD4<Float>, cfg: SLAMSettings) {
+        var tp = params(camToWorld: camToWorld, depthIntrinsics: K, cfg: cfg)
+        var fp = SIMD4<UInt32>(UInt32(max(1, cfg.fusedSeedMinWeight.rounded())),
+                               UInt32(max(0, min(200, cfg.fusedSeedAgree * 1000)).rounded()),
+                               cfg.minConfidence, UInt32(max(0, min(2, cfg.fusedSeeding))))
+        ctx.encodeFill(enc, buffer: counters, offset: Int(SP_TSDF_COUNT_FILLED) * 4, value: 0, count: 2)
+        enc.setTexture(depth, index: 0)
+        enc.setTexture(confidence, index: 1)
+        enc.setTexture(outDepth, index: 2)
+        enc.setTexture(outConfidence, index: 3)
+        enc.setBuffer(keys, offset: 0, index: 0)
+        enc.setBuffer(vals, offset: 0, index: 1)
+        enc.setBuffer(voxels, offset: 0, index: 2)
+        enc.setBuffer(counters, offset: 0, index: 3)
+        enc.setBytes(&tp, length: MemoryLayout<TSDFParams>.stride, index: 4)
+        enc.setBytes(&fp, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 5)
+        enc.dispatch2D(fusedDepthPSO, width: depth.width, height: depth.height)
+    }
+
+    var filledLast: Int {
+        Int(counters.contents().load(fromByteOffset: Int(SP_TSDF_COUNT_FILLED) * 4, as: UInt32.self))
+    }
+
+    var fusedLast: Int {
+        Int(counters.contents().load(fromByteOffset: Int(SP_TSDF_COUNT_FUSED) * 4, as: UInt32.self))
+    }
+
     /// Removes Gaussians whose centre lies in fused free space (result in `carvedLast` after completion).
     func encodeCarve(_ enc: MTLComputeCommandEncoder, params gaussians: MTLBuffer, count: Int, cfg: SLAMSettings) {
         guard count > 0 else { return }
@@ -223,7 +260,9 @@ final class TSDFVolume {
         cp.minWeight = cfg.tsdfCarveWeight
         cp.hashMask = UInt32(hashSlots - 1)
         cp.numGaussians = UInt32(count)
+        cp.normalSnapCos = cfg.tsdfNormalSnapDeg > 0 ? cos(min(89, cfg.tsdfNormalSnapDeg) * .pi / 180) : 0
         ctx.encodeFill(enc, buffer: counters, offset: Int(SP_TSDF_COUNT_CARVED) * 4, value: 0, count: 1)
+        ctx.encodeFill(enc, buffer: counters, offset: Int(SP_TSDF_COUNT_SNAPPED) * 4, value: 0, count: 1)
         enc.setBuffer(gaussians, offset: 0, index: 0)
         enc.setBuffer(keys, offset: 0, index: 1)
         enc.setBuffer(vals, offset: 0, index: 2)

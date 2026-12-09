@@ -29,6 +29,16 @@ static inline float3 sp_rotate(float4 r0, float4 r1, float4 r2, float3 v) {
                   r2.x * v.x + r2.y * v.y + r2.z * v.z);
 }
 
+// v9: frozen and not woken this iteration (same answer in render_backward and backward_adam)
+static inline bool sp_frozen_now(float flag, unsigned int gi, unsigned int iter, unsigned int mask) {
+    if (!(flag > 0.5f)) return false;
+    unsigned int h = (gi * 0x9E3779B1u) ^ (iter * 0x85EBCA6Bu);
+    h ^= h >> 15u;
+    h *= 0x2C1B3C6Du;
+    h ^= h >> 12u;
+    return (h & mask) != 0u;
+}
+
 // BT.601 full range (same matrix as Apple's ARKit Metal template)
 static inline float3 sp_ycbcr_to_rgb(float y, float cb, float cr) {
     return float3(y + 1.402f * (cr - 0.5f),

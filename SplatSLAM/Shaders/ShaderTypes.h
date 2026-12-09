@@ -159,7 +159,19 @@ typedef struct {
     SPUInt   useDistMask;      // v7.0: 1 -> apply tileActive mask to depth distortion in render_backward
     SPUInt   useTex;           // v7.0: 1 -> enable per-surfel 4x4 local residual texture (GStex)
     SPFloat4 background;   // rgb the training render is composited over in the loss (w unused)
+    // v9 Phase 2 (converged-Gaussian skip): a Gaussian whose Adam moments look like noise is frozen
+    // (adamM.scaleOwner.w = 1). render_backward still blends it but writes no gradient for it, backward_adam skips it.
+    // Each iteration a frozen Gaussian is woken (trained normally) when hash(index, freezeIter) & freezeWakeMask == 0.
+    SPUInt   useFreeze;
+    SPUInt   freezeWakeMask;   // 7 -> woken ~1 iteration in 8
+    SPUInt   freezeIter;
+    SPUInt   rowSkip;          // v9 Phase 2b: 1 -> skip SIMD-groups outside a surfel's pixel row range (ProjectedSplat.color.w)
+    SPUInt   useSH;            // v9 experiment: 1 -> add degree-1 view-dependent colour (SP_SH_FLOATS per Gaussian)
+    SPUInt   shPad0;
+    SPUInt   shPad1;
+    SPUInt   shPad2;
 } RasterCamera;
+
 
 typedef struct {
     SPUInt2 imageSize;
@@ -258,7 +270,13 @@ typedef struct {
     float lrTex;           // v7.0: Adam learning rate for per-surfel 4x4 residual texture (0 = off)
     float texDecay;        // v7.0: gentle L2 decay on residual texture
     float texClamp;        // v7.0: max |residual| per texel channel (e.g. 0.75)
-    float pad0;
+    float maxLogAniso;     // v8.2: > 0 -> |log su - log sv| <= this (surfels cannot grow into needles)
+    float freezeSteps;     // v9: > 0 -> a Gaussian with at least this many Adam steps can be frozen ...
+    float freezeSNR;       // ... when max |m_hat| / sqrt(v_hat) over position, opacity and colour is below this
+    float poseOnly;        // v9 track-before-map: > 0 -> pose partials only, no parameter / moment update
+    float poseMinStep;     // v9: only Gaussians with at least this many Adam steps feed the pose partials
+    float lrSH;            // v9 experiment: Adam learning rate of the degree-1 colour coefficients (camera.useSH)
+    float shPad;
 } AdamParams;
 #define SP_POSE_STRIDE 8   // floats per threadgroup record: dL/dw (3), dL/dv (3), count, unused
 
@@ -306,9 +324,9 @@ typedef struct {
     float    fallbackEdge;     // > 0: low-confidence seeds need a 3x3 LiDAR spread <= fallbackEdge * depth
     SPUInt   mixedRadius;      // v5 flying-pixel filter: > 0 -> skip LiDAR samples that lie between the two sides
                                //    of a depth jump in their (2r+1)^2 neighbourhood (mixed pixels at edges)
-    SPUInt   pad0;
-    SPUInt   pad1;
-    SPUInt   pad2;
+    SPUInt   pad0;             // v8.4: flatPlanarCoarsen -- extra voxel levels for flat planar seeds (0..2; was 2)
+    SPUInt   pad1;             // v8.3: seedFaceCamera -- 1: seeds without a LiDAR normal face the camera (0: identity)
+    SPUInt   pad2;             // v8.4.3: colorSeedDepthTolMM -- colour seeds need |map depth - LiDAR| <= this (0: off)
     SPFloat4 learnedCalibration; // slope, intercept, min/max checked inverse metres; zero slope disables
 } DensifyParams;
 
@@ -358,6 +376,11 @@ typedef struct {
     float    marginRel;
     SPUInt   minViolations;          // free-space observations needed ...
     float    supportRatio;           // ... and more than supportRatio x on-surface observations
+    SPUInt   ownerFilter;            // v9.3: 1 = only Gaussians whose owner keyframe id is in [ownerMin, ownerMax]
+    SPUInt   ownerMin;               //       (drifted layer after a loop closure)
+    SPUInt   ownerMax;
+    float    behindBand;             // v9.3 (> 0, owner filter only): also a violation when the centre lies behind the
+                                     // surface by more than the margin but less than this (a displaced copy)
 } CarveParams;
 
 typedef struct {
@@ -405,7 +428,7 @@ typedef struct {
     float    limY;
     SPUInt   useTex;       // 1: sample 4x4 per-surfel texture in splat_fragment
     SPUInt   indexMode;    // v8.1 SP_DISPLAY_INDEX_*: how a preprocess thread finds its Gaussian
-    SPUInt   pad1;
+    float    grazingCos;   // v8.2: > 0 -> surfels seen within acos(this) of edge-on fade out (no needle spikes)
     SPUInt   pad2;
 } DisplayCamera;
 
@@ -459,6 +482,8 @@ typedef struct {
     SPUInt   hasSplats;
     SPUInt   pad0;
     SPUInt   pad1;
+    SPFloat4 portal;       // v8.5 reality <-> Gaussian portal: centre uv x, y; radius (circle) or line y (scan line)
+                           // in drawable pixels; style (0 off, 1 circle, 2 scan line)
 } CompositeUniforms;
 
 // ---------------------------------------------------------------- TSDF fusion (v4.0, TSDF.metal)
@@ -473,6 +498,9 @@ typedef struct {
 #define SP_TSDF_COUNT_TOUCHED  1   // blocks touched by the current frame
 #define SP_TSDF_COUNT_CARVED   2   // Gaussians removed by the last tsdf_carve
 #define SP_TSDF_COUNT_OVERFLOW 3   // insertions refused (pool full or probe limit)
+#define SP_TSDF_COUNT_SNAPPED  4   // v8.2: surfel normals turned onto the fused surface by the last tsdf_carve
+#define SP_TSDF_COUNT_FILLED   5   // v9: seeding-depth pixels filled from the TSDF (last keyframe)
+#define SP_TSDF_COUNT_FUSED    6   // v9: seeding-depth pixels replaced by the agreeing fused depth (last keyframe)
 #define SP_TSDF_COUNT_SLOTS    8
 
 typedef struct {
@@ -506,7 +534,8 @@ typedef struct {
     float    minWeight;        // ... in free space observed at least this often
     SPUInt   hashMask;
     SPUInt   numGaussians;
-    SPUInt   pad0;
+    float    normalSnapCos;    // v8.2: > 0 -> surfels whose normal is further than acos(this) from the fused surface
+                               // normal (TSDF gradient) are turned onto it
     SPUInt   pad1;
     SPUInt   pad2;
 } TSDFCarveParams;
@@ -519,5 +548,45 @@ typedef struct {
 #define SP_MODE_FREE_COLOR  4
 #define SP_MODE_FREE_DEPTH  5
 #define SP_MODE_TRAIN       6
+
+// v9 track-before-map on the GPU: one tbm_pose_step after every pose-only pass reduces the pose and loss partials,
+// keeps the best iterate, takes the Adam step on the camera-side correction C (w2c' = C * w2c) and writes the moved
+// camera rows into the next pass's RasterCamera slots (SP_TBM_SLOT_BYTES apart), so all steps run in one command buffer.
+#define SP_TBM_SLOT_BYTES 256
+// v9 experiment: degree-1 SH colour, 3 basis x 3 channels (index basis * 3 + channel), padded to 12 floats.
+// Ignored while the Gaussian's Adam step count (params.color.w) is 0; zeroed at its first step.
+#define SP_SH_FLOATS 12
+#define SP_SH_C1 0.4886025f
+#define SP_TBM_SLOTS_PER_STEP 8
+typedef struct {
+    SPFloat4 w0, w1, w2, w3;    // start world -> camera matrix, columns
+    SPUInt groups;              // pose-partial records (backward_adam threadgroups)
+    SPUInt numTiles;            // loss-partial records
+    SPUInt slotFirst;           // camera slots to patch with the moved pose
+    SPUInt slotCount;
+    SPUInt first;               // 1: initialise the state from this pass
+    SPUInt doStep;              // 1: take the Adam step (0: only record the loss)
+    SPUInt resetBest;           // 1: forget the best iterate (new pyramid level), start from the best one
+    SPUInt yawOnly;             // v9.2: 1 = 4-DoF, the rotation only about gravity (world +y), ARKit keeps the tilt
+    float lrT;                  // m per step
+    float lrR;                  // rad per step
+    float invNumPixels;
+    float depthWeight;
+} TBMStepParams;
+
+typedef struct {
+    SPFloat4 c0, c1, c2, c3;    // current correction C, columns
+    SPFloat4 b0, b1, b2, b3;    // best correction so far
+    float pm[6];
+    float pv[6];
+    float step;
+    float bestLoss;
+    float loss0;                // loss of the first pass (start pose)
+    float coverage0;            // mean rendered alpha of the first pass
+    float mature0;              // Gaussians that fed the first pose gradient
+    float lastLoss;
+    float levelLoss0;           // loss of the first pass of the current level
+    float ratio;                // product of best / first loss over the finished levels
+} TBMState;
 
 #endif /* SHADER_TYPES_H */

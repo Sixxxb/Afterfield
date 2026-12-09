@@ -7,6 +7,10 @@ import simd
 /// current one. Only the trainer thread mutates the map; the display takes `snapshot()`.
 final class GaussianMap {
     let capacity: Int
+    /// v8.3: per-surfel 4x4 textures were removed from the app. The texture buffers below are 1-surfel
+    /// placeholders kept only so the shared kernels still have something bound; every reader is gated by
+    /// cam.useTex / DisplayFragParams.useTex = 0 and the writers (densify, detail seeds, compaction) no longer touch them.
+    let hasTextures = false
     private(set) var params: [MTLBuffer]
     private(set) var adamM: [MTLBuffer]
     private(set) var adamV: [MTLBuffer]
@@ -28,7 +32,7 @@ final class GaussianMap {
     init(ctx: MetalContext, capacity: Int) {
         self.capacity = capacity
         let bytes = capacity * MemoryLayout<GaussianParams>.stride
-        let texBytes = capacity * Int(SP_TEX_FLOATS) * 4
+        let texBytes = Int(SP_TEX_FLOATS) * 4   // v8.3: placeholder (was capacity x 192 B, x6 buffers)
         // Untracked: the display reads params/texParams while training updates them (see MetalContext.makeBuffer).
         params = (0..<2).map {
             ctx.makeBuffer(length: bytes, label: "gaussians.params\($0)", shared: true, untracked: true)
@@ -53,6 +57,22 @@ final class GaussianMap {
     var currentTexM: MTLBuffer { lock.lock(); defer { lock.unlock() }; return texM[current] }
     var currentTexV: MTLBuffer { lock.lock(); defer { lock.unlock() }; return texV[current] }
     var otherIndex: Int { lock.lock(); defer { lock.unlock() }; return 1 - current }
+
+    /// v9 experiment: degree-1 SH colour buffers (SP_SH_FLOATS per Gaussian, double-buffered like params), nil = off.
+    private(set) var shP: [MTLBuffer] = []
+    private(set) var shM: [MTLBuffer] = []
+    private(set) var shV: [MTLBuffer] = []
+    func enableSH(ctx: MetalContext) {
+        guard shP.isEmpty else { return }
+        let bytes = capacity * Int(SP_SH_FLOATS) * 4
+        shP = (0..<2).map { ctx.makeBuffer(length: bytes, label: "gaussians.sh\($0)") }
+        shM = (0..<2).map { ctx.makeBuffer(length: bytes, label: "gaussians.shM\($0)") }
+        shV = (0..<2).map { ctx.makeBuffer(length: bytes, label: "gaussians.shV\($0)") }
+    }
+    var currentSH: (p: MTLBuffer, m: MTLBuffer, v: MTLBuffer)? {
+        lock.lock(); defer { lock.unlock() }
+        return shP.isEmpty ? nil : (shP[current], shM[current], shV[current])
+    }
 
     func setCount(_ n: Int) {
         lock.lock()

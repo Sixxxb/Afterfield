@@ -126,7 +126,8 @@ static void sp_adam_one(device GaussianParams* params, device GaussianParams* ad
                         device const float* instGrad, device const uint* offsets, device const uint* tilesTouched,
                         device const uint* countPtr, constant RasterCamera& cam, constant AdamParams& ap, uint i,
                         device float* texParams, device float* texM, device float* texV, device const float* texGrad,
-                        thread float3& poseW, thread float3& poseV, thread float& poseN)
+                        thread float3& poseW, thread float3& poseV, thread float& poseN,
+                        device float* shP, device float* shM, device float* shV)
 {
     if (i >= cam.numGaussians) return;
     uint cnt = tilesTouched[i];
@@ -134,6 +135,8 @@ static void sp_adam_one(device GaussianParams* params, device GaussianParams* ad
     uint begin = offsets[i];
     uint end = min(begin + cnt, countPtr[0]);
     if (begin >= end) return;
+    // v9 Phase 2: frozen and not woken -> render_backward wrote no gradient for it; no step, no pose contribution
+    if (cam.useFreeze != 0u && sp_frozen_now(adamM[i].scaleOwner.w, i, cam.freezeIter, cam.freezeWakeMask)) return;
 
     float g2[SP_IGRAD_STRIDE];
     for (uint k = 0u; k < uint(SP_IGRAD_STRIDE); ++k) g2[k] = 0.0f;
@@ -173,11 +176,13 @@ static void sp_adam_one(device GaussianParams* params, device GaussianParams* ad
         gv[0] -= dn * nrm.x; gv[1] -= dn * nrm.y; gv[2] -= dn * nrm.z;
     }
 
-    if (ap.posePartials > 0.0f) {
+    if (ap.posePartials > 0.0f && adamV[i].color.w >= ap.poseMinStep) {
         poseV = float3(g.poseVx, g.poseVy, g.poseVz);
         poseW = float3(g.poseWx, g.poseWy, g.poseWz);
         poseN = 1.0f;
     }
+    // v9 track-before-map: align a new keyframe to the frozen map (pose gradient only, map untouched)
+    if (ap.poseOnly > 0.0f) return;
 
     GaussianParams m = adamM[i];
     GaussianParams v = adamV[i];
@@ -206,6 +211,12 @@ static void sp_adam_one(device GaussianParams* params, device GaussianParams* ad
 
     pv[3] = clamp(pv[3], ap.minLogScale, ap.maxLogScale);
     pv[4] = clamp(pv[4], ap.minLogScale, ap.maxLogScale);
+    if (ap.maxLogAniso > 0.0f) {
+        // v8.2: a surfel much longer than wide fits its training views as a sliver but shows up as a spike
+        // ("毛刺") from other angles. Shorten the long axis; densification fills what that uncovers.
+        pv[3] = min(pv[3], pv[4] + ap.maxLogAniso);
+        pv[4] = min(pv[4], pv[3] + ap.maxLogAniso);
+    }
     pv[5] = clamp(min(pv[3], pv[4]) + log(0.15f), ap.minLogScale, ap.maxLogScale);
     pv[10] = clamp(pv[10], -12.0f, 12.0f);
     for (uint k = 11u; k < 14u; ++k) pv[k] = clamp(pv[k], 0.0f, 1.0f);
@@ -219,11 +230,26 @@ static void sp_adam_one(device GaussianParams* params, device GaussianParams* ad
     p.posOpacity = float4(pv[0], pv[1], pv[2], pv[10]);
     p.scaleOwner = float4(pv[3], pv[4], pv[5], p.scaleOwner.w);
     p.rotation = float4(pv[6], pv[7], pv[8], pv[9]);
-    p.color = float4(pv[11], pv[12], pv[13], p.color.w);
+    // v9: color.w = this Gaussian's Adam step count (0 at seed; moves with the struct through compaction).
+    // Nothing in training, display or export reads params.color.w; the reveal effect uses it as 'settled'.
+    p.color = float4(pv[11], pv[12], pv[13], step);
     params[i] = p;
 
     m.posOpacity = float4(mv[0], mv[1], mv[2], mv[10]);
-    m.scaleOwner = float4(mv[3], mv[4], mv[5], 0.0f);
+    // v9 Phase 2: freeze when the bias-corrected momentum of position, opacity and colour looks like noise
+    // (|m_hat| / sqrt(v_hat) ~ 0.23 for zero-mean gradients, ~1 for a consistent pull)
+    float frozen = 0.0f;
+    if (ap.freezeSteps > 0.0f && step >= ap.freezeSteps) {
+        const uint fk[7] = { 0u, 1u, 2u, 10u, 11u, 12u, 13u };
+        float snr = 0.0f;
+        for (uint t = 0u; t < 7u; ++t) {
+            uint k = fk[t];
+            float mh = mv[k] / bc1, vh = vv[k] / bc2;
+            if (vh > 1.0e-20f) snr = max(snr, fabs(mh) / sqrt(vh));
+        }
+        frozen = snr < ap.freezeSNR ? 1.0f : 0.0f;
+    }
+    m.scaleOwner = float4(mv[3], mv[4], mv[5], frozen);
     m.rotation = float4(mv[6], mv[7], mv[8], mv[9]);
     m.color = float4(mv[11], mv[12], mv[13], 0.0f);
     adamM[i] = m;
@@ -233,6 +259,28 @@ static void sp_adam_one(device GaussianParams* params, device GaussianParams* ad
     v.rotation = float4(vv[6], vv[7], vv[8], vv[9]);
     v.color = float4(vv[11], vv[12], vv[13], step);
     adamV[i] = v;
+
+    // v9 experiment: degree-1 SH colour. dL/d(coefficient) = dL/d(colour) x basis (direction gradient ignored).
+    if (cam.useSH != 0u && ap.lrSH > 0.0f) {
+        float3 camPos = -(cam.row0.xyz * cam.row0.w + cam.row1.xyz * cam.row1.w + cam.row2.xyz * cam.row2.w);
+        float3 d = normalize(float3(p.posOpacity.x, p.posOpacity.y, p.posOpacity.z) - camPos);
+        float Y[3] = { -SP_SH_C1 * d.y, SP_SH_C1 * d.z, -SP_SH_C1 * d.x };
+        float gc[3] = { g.dr, g.dg, g.db };
+        bool fresh = step < 1.5f;          // first step of this Gaussian: its slot holds stale data
+        uint b = i * uint(SP_SH_FLOATS);
+        for (uint k = 0u; k < 9u; ++k) {
+            float s = fresh ? 0.0f : shP[b + k];
+            float sm = fresh ? 0.0f : shM[b + k];
+            float sv = fresh ? 0.0f : shV[b + k];
+            float gk = gc[k % 3u] * Y[k / 3u];
+            sm = ap.beta1 * sm + (1.0f - ap.beta1) * gk;
+            sv = ap.beta2 * sv + (1.0f - ap.beta2) * gk * gk;
+            s = clamp(s - ap.lrSH * (sm / bc1) / (sqrt(sv / bc2) + ap.eps), -1.0f, 1.0f);
+            shP[b + k] = s;
+            shM[b + k] = sm;
+            shV[b + k] = sv;
+        }
+    }
 
     if (cam.useTex != 0u && ap.lrTex > 0.0f) {
         uint baseT = i * uint(SP_TEX_FLOATS);
@@ -269,6 +317,9 @@ kernel void backward_adam(device GaussianParams* params      [[buffer(0)]],
                           device float* texM                 [[buffer(11)]],
                           device float* texV                 [[buffer(12)]],
                           device const float* texGrad        [[buffer(13)]],
+                          device float* shP                  [[buffer(14)]],
+                          device float* shM                  [[buffer(15)]],
+                          device float* shV                  [[buffer(16)]],
                           uint i    [[thread_position_in_grid]],
                           uint tg   [[threadgroup_position_in_grid]],
                           uint tidx [[thread_index_in_threadgroup]],
@@ -281,7 +332,7 @@ kernel void backward_adam(device GaussianParams* params      [[buffer(0)]],
     float pn = 0.0f;
     if (i < cam.numGaussians) {
         sp_adam_one(params, adamM, adamV, instGrad, offsets, tilesTouched, countPtr, cam, ap, i,
-                    texParams, texM, texV, texGrad, pw, pv, pn);
+                    texParams, texM, texV, texGrad, pw, pv, pn, shP, shM, shV);
     }
     if (ap.posePartials > 0.0f) {
         float r[7] = { simd_sum(pw.x), simd_sum(pw.y), simd_sum(pw.z), simd_sum(pv.x), simd_sum(pv.y), simd_sum(pv.z),
@@ -293,6 +344,143 @@ kernel void backward_adam(device GaussianParams* params      [[buffer(0)]],
             for (uint k = 0u; k < nsg; ++k) acc += shPose[k * SP_POSE_STRIDE + tidx];
             posePartials[tg * SP_POSE_STRIDE + tidx] = acc;
         }
+    }
+}
+
+// v9 track-before-map: see TBMStepParams. One threadgroup of 256 threads.
+kernel void tbm_pose_step(device const float* posePartials   [[buffer(0)]],
+                          device const float* lossPartials   [[buffer(1)]],
+                          device TBMState* state             [[buffer(2)]],
+                          device uchar* camSlots             [[buffer(3)]],
+                          constant TBMStepParams& sp         [[buffer(4)]],
+                          uint tid [[thread_index_in_threadgroup]])
+{
+    threadgroup float red[10 * 256];
+    float acc[10];
+    for (uint k = 0u; k < 10u; ++k) acc[k] = 0.0f;
+    for (uint q = tid; q < sp.groups; q += 256u) {
+        for (uint k = 0u; k < 7u; ++k) acc[k] += posePartials[q * SP_POSE_STRIDE + k];
+    }
+    for (uint t = tid; t < sp.numTiles; t += 256u) {
+        acc[7] += lossPartials[t * SP_LOSS_STRIDE + SP_LOSS_L1];
+        acc[8] += lossPartials[t * SP_LOSS_STRIDE + SP_LOSS_DEPTH];
+        acc[9] += lossPartials[t * SP_LOSS_STRIDE + SP_LOSS_ALPHA];
+    }
+    for (uint k = 0u; k < 10u; ++k) red[k * 256u + tid] = acc[k];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (tid < s) for (uint k = 0u; k < 10u; ++k) red[k * 256u + tid] += red[k * 256u + tid + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (tid != 0u) return;
+
+    float g[6];
+    for (uint k = 0u; k < 6u; ++k) g[k] = red[k * 256u];
+    float touched = red[6u * 256u];
+    float loss = red[7u * 256u] * sp.invNumPixels / 3.0f + sp.depthWeight * red[8u * 256u] * sp.invNumPixels;
+
+    TBMState st = state[0];
+    float4x4 C = float4x4(st.c0, st.c1, st.c2, st.c3);
+    float4x4 B = float4x4(st.b0, st.b1, st.b2, st.b3);
+    if (sp.first != 0u) {
+        C = float4x4(1.0f);
+        B = C;
+        for (uint k = 0u; k < 6u; ++k) { st.pm[k] = 0.0f; st.pv[k] = 0.0f; }
+        st.step = 0.0f;
+        st.bestLoss = INFINITY;
+        st.loss0 = loss;
+        st.levelLoss0 = loss;
+        st.coverage0 = red[9u * 256u] * sp.invNumPixels;
+        st.mature0 = touched;
+        st.ratio = 1.0f;
+    }
+    if (sp.resetBest != 0u) {
+        st.ratio *= st.bestLoss / max(st.levelLoss0, 1.0e-12f);
+        st.bestLoss = INFINITY;
+        st.levelLoss0 = loss;
+    }
+    if (loss < st.bestLoss) { st.bestLoss = loss; B = C; }
+    st.lastLoss = loss;
+
+    // v9.2 4-DoF: gravity (world +y) in the current camera frame; only rotation about it is optimised
+    float3 upCam = normalize((C * float4x4(sp.w0, sp.w1, sp.w2, sp.w3))[1].xyz);
+    if (sp.yawOnly != 0u) {
+        float gp = g[0] * upCam.x + g[1] * upCam.y + g[2] * upCam.z;
+        g[0] = gp * upCam.x; g[1] = gp * upCam.y; g[2] = gp * upCam.z;
+    }
+    bool finite = true;
+    for (uint k = 0u; k < 6u; ++k) finite = finite && sp_isfinite(g[k]);
+    if (sp.doStep != 0u && touched > 0.0f && finite) {
+        st.step += 1.0f;
+        float bc1 = 1.0f - pow(0.9f, st.step), bc2 = 1.0f - pow(0.999f, st.step);
+        float d[6];
+        for (uint k = 0u; k < 6u; ++k) {
+            st.pm[k] = 0.9f * st.pm[k] + 0.1f * g[k];
+            st.pv[k] = 0.999f * st.pv[k] + 0.001f * g[k] * g[k];
+            float mh = st.pm[k] / bc1, vh = st.pv[k] / bc2;
+            d[k] = -(k < 3u ? sp.lrR : sp.lrT) * mh / (sqrt(vh) + 1.0e-12f);
+        }
+        float3 w = float3(d[0], d[1], d[2]);
+        if (sp.yawOnly != 0u) w = dot(w, upCam) * upCam;
+        float th = length(w);
+        float3x3 R = float3x3(1.0f);
+        if (th > 1.0e-15f) {
+            float3 a = w / th;
+            float c = cos(th), s1 = sin(th), t = 1.0f - c;
+            // Rodrigues, columns
+            R = float3x3(float3(t * a.x * a.x + c,       t * a.x * a.y + s1 * a.z, t * a.x * a.z - s1 * a.y),
+                         float3(t * a.x * a.y - s1 * a.z, t * a.y * a.y + c,       t * a.y * a.z + s1 * a.x),
+                         float3(t * a.x * a.z + s1 * a.y, t * a.y * a.z - s1 * a.x, t * a.z * a.z + c));
+        }
+        float4x4 U = float4x4(float4(R[0], 0.0f), float4(R[1], 0.0f), float4(R[2], 0.0f), float4(d[3], d[4], d[5], 1.0f));
+        C = U * C;
+        // re-orthonormalise the rotation (Gram-Schmidt)
+        float3 x = normalize(C[0].xyz);
+        float3 y = C[1].xyz - dot(C[1].xyz, x) * x;
+        y = normalize(y);
+        float3 z = cross(x, y);
+        C[0] = float4(x, 0.0f); C[1] = float4(y, 0.0f); C[2] = float4(z, 0.0f);
+    }
+    // next level starts from the best iterate
+    float4x4 P = C;
+    st.c0 = P[0]; st.c1 = P[1]; st.c2 = P[2]; st.c3 = P[3];
+    st.b0 = B[0]; st.b1 = B[1]; st.b2 = B[2]; st.b3 = B[3];
+    state[0] = st;
+
+    float4x4 W = float4x4(sp.w0, sp.w1, sp.w2, sp.w3);
+    float4x4 M = P * W;
+    float4 r0 = float4(M[0].x, M[1].x, M[2].x, M[3].x);
+    float4 r1 = float4(M[0].y, M[1].y, M[2].y, M[3].y);
+    float4 r2 = float4(M[0].z, M[1].z, M[2].z, M[3].z);
+    for (uint s = sp.slotFirst; s < sp.slotFirst + sp.slotCount; ++s) {
+        device RasterCamera* cam = (device RasterCamera*)(camSlots + s * SP_TBM_SLOT_BYTES);
+        cam->row0 = r0;
+        cam->row1 = r1;
+        cam->row2 = r2;
+    }
+}
+
+// v9: a pyramid level switch: C <- best iterate (cameras of the next pass patched from it).
+kernel void tbm_use_best(device TBMState* state       [[buffer(0)]],
+                         device uchar* camSlots       [[buffer(1)]],
+                         constant TBMStepParams& sp   [[buffer(2)]],
+                         uint tid [[thread_index_in_threadgroup]])
+{
+    if (tid != 0u) return;
+    TBMState st = state[0];
+    st.c0 = st.b0; st.c1 = st.b1; st.c2 = st.b2; st.c3 = st.b3;
+    for (uint k = 0u; k < 6u; ++k) { st.pm[k] = 0.0f; st.pv[k] = 0.0f; }
+    st.step = 0.0f;
+    state[0] = st;
+    float4x4 M = float4x4(st.b0, st.b1, st.b2, st.b3) * float4x4(sp.w0, sp.w1, sp.w2, sp.w3);
+    float4 r0 = float4(M[0].x, M[1].x, M[2].x, M[3].x);
+    float4 r1 = float4(M[0].y, M[1].y, M[2].y, M[3].y);
+    float4 r2 = float4(M[0].z, M[1].z, M[2].z, M[3].z);
+    for (uint s = sp.slotFirst; s < sp.slotFirst + sp.slotCount; ++s) {
+        device RasterCamera* cam = (device RasterCamera*)(camSlots + s * SP_TBM_SLOT_BYTES);
+        cam->row0 = r0;
+        cam->row1 = r1;
+        cam->row2 = r2;
     }
 }
 

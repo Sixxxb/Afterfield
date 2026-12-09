@@ -20,6 +20,17 @@ struct LiveTrainingBudget {
     /// At this late fraction the floor has shrunk to a third. GUESS: 12 %.
     static let lateSevere = 0.12
 
+    /// v9: adaptive probe (AIMD on the measured late-presentation fraction). The display's measured demand counts
+    /// GPU time it spent waiting for training, so at ~16 ms x 60 Hz it claims the whole GPU and training sat on the
+    /// 5-15 it/s floor while presentation stayed on time (baseline-60: 692 iterations in 28 s, frozen from 17 s on).
+    /// The probe raises the training rate while frames land on time and cuts it as soon as they start to slip.
+    static let probeInterval = 0.25            // s between adjustments (the late EMA spans ~0.5 s)
+    static let probeGrow = 1.12                // x per interval (+1 it/s) once the late EMA has decayed below 1 %
+    static let probeCut = 0.75                 // x per interval while it is above lateTolerance (one late frame
+                                               // lifts the EMA to 3.3 %, so a single slip already backs off)
+    private var probeRate = floorMinRate
+    private var lastProbe: TimeInterval = 0
+
     private var ingestLoad = 0.0
     private var lastIngest: TimeInterval?
 
@@ -44,8 +55,9 @@ struct LiveTrainingBudget {
         return base * scale
     }
 
-    func rate(at now: TimeInterval, displayLoad: Double, lateFraction: Double = 0, estimatedGPU: Double,
-              estimatedWall: Double, share: Double, maximumRate: Double, thermalFactor: Double) -> Double {
+    mutating func rate(at now: TimeInterval, displayLoad: Double, lateFraction: Double = 0, estimatedGPU: Double,
+                       estimatedWall: Double, share: Double, maximumRate: Double, thermalFactor: Double,
+                       adaptive: Bool = false) -> Double {
         // A training share of 0 still turns online training off.
         guard share > 0 else { return 0 }
         // Reserve 100 ms/s for unmetered AR/capture work. Scale only genuinely available
@@ -56,6 +68,20 @@ struct LiveTrainingBudget {
         let cost = max(gpuCost, min(estimatedWall, 2 * gpuCost))
         let measured = available / max(1, cost)
         let floor = LiveTrainingBudget.floorRate(cost: cost, lateFraction: lateFraction)
-        return thermalFactor * min(maximumRate, max(measured, floor))
+        guard adaptive else { return thermalFactor * min(maximumRate, max(measured, floor)) }
+        if now - lastProbe >= LiveTrainingBudget.probeInterval {
+            lastProbe = now
+            let late = lateFraction.isFinite ? max(0, lateFraction) : 1
+            if late < 0.5 * LiveTrainingBudget.lateTolerance {
+                probeRate = min(maximumRate, probeRate * LiveTrainingBudget.probeGrow + 1)
+            } else if late > LiveTrainingBudget.lateTolerance {
+                probeRate = max(LiveTrainingBudget.floorMinRate, probeRate * LiveTrainingBudget.probeCut)
+            }
+            // never below what the old rule allowed, so the probe only ever adds training
+            probeRate = max(probeRate, min(measured, maximumRate))
+        }
+        // the user's share still scales the probe (0.5 default -> half of the headroom the probe found is left free)
+        let probe = probeRate * min(1, 2 * share)
+        return thermalFactor * min(maximumRate, max(measured, floor, probe))
     }
 }

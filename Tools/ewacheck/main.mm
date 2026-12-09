@@ -105,7 +105,6 @@ int main(int argc, const char** argv) { @autoreleasepool {
         simd_float2 effect={-1,15};uint32_t start=0,batches=formation>0?1:0;
         [c setBytes:&effect length:sizeof(effect) atIndex:6];[c setBytes:&start length:4 atIndex:7];[c setBytes:&formation length:4 atIndex:8];
         [c setBytes:&batches length:4 atIndex:9];[c setBytes:&echo length:sizeof(echo) atIndex:10];
-        [c setBuffer:cnt offset:0 atIndex:15];[c setBuffer:cnt offset:0 atIndex:16]; // v8.1 index-mode inputs
         [c dispatchThreads:MTLSizeMake(n,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         [c setComputePipelineState:indirect];[c setBuffer:cnt offset:0 atIndex:0];[c setBuffer:args offset:0 atIndex:1];
         [c dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];[c endEncoding];

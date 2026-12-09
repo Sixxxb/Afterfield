@@ -49,7 +49,7 @@ proj_release = common_project + """				COPY_PHASE_STRIP = NO;
 target_common = """				CODE_SIGN_STYLE = Automatic;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CURRENT_PROJECT_VERSION = 8;
-				DEVELOPMENT_TEAM = JW7BTDR8CN;
+				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Config/Info.plist;

@@ -97,8 +97,6 @@ int main(int argc, const char **argv) {
                 [enc setBytes:&zero length:4 atIndex:8];
                 [enc setBytes:&zero length:4 atIndex:9];
                 [enc setBytes:&echo length:sizeof(echo) atIndex:10];
-                [enc setBuffer:num offset:0 atIndex:15];   // v8.1 index-mode inputs (unused in direct mode)
-                [enc setBuffer:num offset:0 atIndex:16];
                 if (fx)
                     [enc setBytes:fx length:sizeof(*fx) atIndex:11];
                 [enc dispatchThreads:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];

@@ -226,8 +226,6 @@ for i in 0..<calls {
   ce.setBytes(&f, length: 4, index: 8)
   ce.setBytes(&k, length: 4, index: 9)
   ce.setBytes(&echo, length: 16, index: 10)
-  ce.setBuffer(counter, offset: 0, index: 15)   // v8.1 index-mode inputs (unused in direct mode)
-  ce.setBuffer(counter, offset: 0, index: 16)
   if let fxUniforms {
     fxUniforms.withUnsafeBytes { ce.setBytes($0.baseAddress!, length: $0.count, index: 11) }
   }

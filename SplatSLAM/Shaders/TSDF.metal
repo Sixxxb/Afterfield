@@ -286,9 +286,130 @@ kernel void tsdf_carve(device GaussianParams* params    [[buffer(0)]],
     float4 po = params[i].posOpacity;
     if (po.w < -15.0f) return;
     float t, w;
-    if (sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, float3(po.x, po.y, po.z), t, w) && w >= cp.minWeight &&
-        t > cp.threshold) {
+    float3 p = float3(po.x, po.y, po.z);
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p, t, w)) return;
+    if (w >= cp.minWeight && t > cp.threshold) {
         params[i].posOpacity.w = -30.0f;
         atomic_fetch_add_explicit(&counters[SP_TSDF_COUNT_CARVED], 1u, memory_order_relaxed);
+        return;
     }
+    // v8.2 normal snap: a surfel on the fused surface whose normal points far away from it renders as a thin
+    // spike from every other angle. Turn it onto the TSDF gradient (multi-view LiDAR consensus). The threshold is
+    // wide (60 deg by default) so surfels at creases, where the gradient is a blend of two faces, stay as trained.
+    if (!(cp.normalSnapCos > 0.0f) || w < cp.minWeight || fabs(t) > 0.6f) return;
+    float h = cp.voxel;
+    float tp, tm, wd;
+    float3 grad;
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p + float3(h, 0, 0), tp, wd)) return;
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p - float3(h, 0, 0), tm, wd)) return;
+    grad.x = tp - tm;
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p + float3(0, h, 0), tp, wd)) return;
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p - float3(0, h, 0), tm, wd)) return;
+    grad.y = tp - tm;
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p + float3(0, 0, h), tp, wd)) return;
+    if (!sp_tsdf_sample(keys, vals, voxels, cp.hashMask, cp.voxel, p - float3(0, 0, h), tm, wd)) return;
+    grad.z = tp - tm;
+    float gl = length(grad);
+    if (!(gl > 0.2f)) return;              // flat / unreliable field (a clean surface gives ~2 h / mu per voxel step)
+    float3 g = grad / gl;
+
+    float4 q = params[i].rotation;         // (w, x, y, z)
+    float qn = sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w);
+    if (!(qn > 1.0e-6f)) return;
+    q /= qn;
+    float qw = q.x, qx = q.y, qy = q.z, qz = q.w;
+    float3 n = float3(2.0f * (qx * qz + qw * qy), 2.0f * (qy * qz - qw * qx), 1.0f - 2.0f * (qx * qx + qy * qy));
+    float c = dot(n, g);
+    if (fabs(c) >= cp.normalSnapCos) return;
+    if (c < 0.0f) { g = -g; c = -c; }      // surfels are two-sided: keep the nearer orientation
+    // shortest rotation n -> g, applied in world space: q' = d * q
+    float3 ax = cross(n, g);
+    float4 d = float4(1.0f + c, ax.x, ax.y, ax.z);
+    float dl = sqrt(d.x * d.x + d.y * d.y + d.z * d.z + d.w * d.w);
+    if (!(dl > 1.0e-6f)) return;
+    d /= dl;
+    float4 r = float4(d.x * qw - d.y * qx - d.z * qy - d.w * qz,
+                      d.x * qx + d.y * qw + d.z * qz - d.w * qy,
+                      d.x * qy - d.y * qz + d.z * qw + d.w * qx,
+                      d.x * qz + d.y * qy - d.z * qx + d.w * qw);
+    params[i].rotation = r;
+    atomic_fetch_add_explicit(&counters[SP_TSDF_COUNT_SNAPPED], 1u, memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------- v9 fused seeding depth
+
+// v9 Phase 1 (fusedSeeding): the depth densify seeds from, taken from the TSDF after this keyframe was fused into it.
+// The v4.0 ablation (header) seeded *every* surfel on the fused surface and lost 0.8-1.2 dB, so this only
+//   mode 1: fills pixels where this frame's LiDAR is missing or below minConfidence but the TSDF holds a surface that
+//           at least minWeight observations agree on (ceilings and dark / glossy surfaces seen from several keyframes);
+//   mode 2: also replaces a valid LiDAR sample by the fused depth when both agree within agreeTol (denoises the
+//           per-frame LiDAR noise that grows offset layers). Disagreement keeps the raw sample (new or moved geometry).
+// Rays march in camera z through the field: nearest-voxel steps of one voxel, the zero crossing (front -> back) refined
+// linearly between two trilinear samples. fp = (minWeight, agreeTol in mm, minConfidence, mode).
+kernel void tsdf_fused_depth(texture2d<float, access::read> depthIn   [[texture(0)]],
+                             texture2d<uint, access::read> confIn     [[texture(1)]],
+                             texture2d<float, access::write> depthOut [[texture(2)]],
+                             texture2d<uint, access::write> confOut   [[texture(3)]],
+                             device const uint* keys                  [[buffer(0)]],
+                             device const uint* vals                  [[buffer(1)]],
+                             device const half2* voxels               [[buffer(2)]],
+                             device atomic_uint* counters             [[buffer(3)]],
+                             constant TSDFParams& tp                  [[buffer(4)]],
+                             constant uint4& fp                       [[buffer(5)]],
+                             uint2 gid [[thread_position_in_grid]])
+{
+    uint W = depthIn.get_width(), H = depthIn.get_height();
+    if (gid.x >= W || gid.y >= H) return;
+    float d0 = depthIn.read(gid).r;
+    uint c0 = confIn.read(gid).r;
+    float minW = float(fp.x);
+    float agree = max(0.002f, float(fp.y) * 0.001f);
+    bool valid = sp_isfinite(d0) && d0 > tp.minDepth && d0 < tp.maxDepth && c0 >= fp.z;
+    float outD = d0;
+    uint outC = c0;
+    if (!valid || fp.w >= 2u) {
+        float4 K = tp.depthIntrinsics;
+        float3 rc = float3((float(gid.x) - K.z) / K.x, (float(gid.y) - K.w) / K.y, 1.0f);
+        float3 o = float3(tp.c2w0.w, tp.c2w1.w, tp.c2w2.w);
+        float3 dirW = float3(dot(tp.c2w0.xyz, rc), dot(tp.c2w1.xyz, rc), dot(tp.c2w2.xyz, rc));   // per metre of z
+        bool haveD0 = sp_isfinite(d0) && d0 > tp.minDepth && d0 < tp.maxDepth;
+        float z0 = haveD0 ? max(tp.minDepth, d0 - 2.0f * tp.trunc) : tp.minDepth;
+        float z1 = haveD0 ? min(tp.maxDepth, d0 + 2.0f * tp.trunc) : tp.maxDepth;
+        float stepZ = tp.voxel;
+        float prevZ = -1.0f, prevT = 0.0f;
+        float found = 0.0f;
+        uint steps = 0u;
+        for (float z = z0; z <= z1 && steps < 320u; z += stepZ, ++steps) {
+            float3 p = o + dirW * z;
+            int3 v = int3(floor(p / tp.voxel));
+            float t, w;
+            if (!sp_tsdf_voxel(keys, vals, voxels, tp.hashMask, v, t, w) || w < minW) { prevZ = -1.0f; continue; }
+            if (prevZ > 0.0f && prevT > 0.0f && t <= 0.0f) {
+                // refine with trilinear samples at both ends
+                float ta, wa, tb, wb;
+                bool sa = sp_tsdf_sample(keys, vals, voxels, tp.hashMask, tp.voxel, o + dirW * prevZ, ta, wa);
+                bool sb = sp_tsdf_sample(keys, vals, voxels, tp.hashMask, tp.voxel, p, tb, wb);
+                if (sa && sb && ta > 0.0f && tb <= 0.0f && wa >= minW && wb >= minW) {
+                    found = prevZ + (z - prevZ) * (ta / max(ta - tb, 1.0e-4f));
+                } else {
+                    found = prevZ + (z - prevZ) * (prevT / max(prevT - t, 1.0e-4f));
+                }
+                break;
+            }
+            prevZ = z;
+            prevT = t;
+        }
+        if (found > tp.minDepth && found < tp.maxDepth) {
+            if (!valid) {
+                outD = found;
+                outC = 2u;
+                atomic_fetch_add_explicit(&counters[SP_TSDF_COUNT_FILLED], 1u, memory_order_relaxed);
+            } else if (fabs(found - d0) <= agree) {
+                outD = found;
+                atomic_fetch_add_explicit(&counters[SP_TSDF_COUNT_FUSED], 1u, memory_order_relaxed);
+            }
+        }
+    }
+    depthOut.write(float4(outD, 0.0f, 0.0f, 0.0f), gid);
+    confOut.write(uint4(outC, 0u, 0u, 0u), gid);
 }

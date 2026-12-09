@@ -408,6 +408,14 @@ kernel void densify_from_depth(texture2d<float, access::read> depthMap   [[textu
         unobserved = alpha < dp.alphaThreshold;
         bool behind = !unobserved && (surf - d) > max(dp.depthErrAbs, dp.depthErrRel * d);
         bool badColor = !unobserved && cerr > dp.colorErrThreshold;
+        // v8.4.3 (DensifyParams.pad2 = colour-seed depth tolerance, mm; 0 = off): a colour seed only where the map
+        // surface already sits on the LiDAR surface. Where they disagree by more (but less than the behind / in-front
+        // limits) the colour error comes from a few-cm misalignment between passes, and seeding the LiDAR surface
+        // there grew a second, offset layer (doubled edges, "重影").
+        if (badColor && dp.pad2 > 0u) {
+            float tolC = max(float(dp.pad2) * 0.001f, 0.01f * d);
+            badColor = fabs(surf - d) <= tolC;
+        }
         // the LiDAR surface lies clearly behind the map surface: something (a floater, a person who has
         // moved on) hangs in front of it. Seed the surface so removing the floater leaves no hole.
         infront = dp.useInfront != 0u && !unobserved && !behind && !farSeed &&
@@ -455,7 +463,9 @@ kernel void densify_from_depth(texture2d<float, access::read> depthMap   [[textu
         int natural = clamp(int(floor(log2(max(target / dp.voxelMin, 1.0f)))), 0, SP_VOXEL_LEVELS - 1);
         int lvl = natural;
         if (farSeed) lvl += 1;
-        else if (grad < dp.textureLow) lvl += planar ? 2 : 1;
+        // v8.4: DensifyParams.pad0 = extra coarsening of flat, planar surfaces (v7.0-v8.3: 2 levels, chosen while the
+        // 4x4 surfel texture carried the detail; without it ceilings / walls came out as blotchy 3 cm patches)
+        else if (grad < dp.textureLow) lvl += planar ? int(min(dp.pad0, 2u)) : 1;
         else if (grad < dp.textureHigh) lvl += 1;
         lvl = learnedEdge ? natural : clamp(lvl, 0, SP_VOXEL_LEVELS - 1);
 
@@ -517,6 +527,12 @@ kernel void densify_from_depth(texture2d<float, access::read> depthMap   [[textu
                 float3 nw = sp_rotate(dp.camRow0, dp.camRow1, dp.camRow2, n2);
                 q = sp_quat_from_z(normalize(nw));
                 lsz = log(max(sigma * dp.normalFlatten, 1.0e-4f));
+            } else if (dp.pad1 != 0u) {
+                // v8.3 (DensifyParams.pad1 = seedFaceCamera): no LiDAR normal (depth edges, floor/wall creases,
+                // image border). The identity rotation made a world-XY disk that is edge-on -- a needle -- from
+                // most other views; a camera-facing disk is the least-committal 2DGS orientation (as farSeed).
+                float3 nw = sp_rotate(dp.camRow0, dp.camRow1, dp.camRow2, -normalize(pc));
+                q = sp_quat_from_z(normalize(nw));
             }
             // v7.0: sample perspective-exact 4x4 local texture directly from the 1920x1440 camera photo
             SMMat3 Rw = sm_quat_to_rot(q.x, q.y, q.z, q.w);
@@ -622,12 +638,8 @@ kernel void densify_from_depth(texture2d<float, access::read> depthMap   [[textu
             z.color = float4(0.0f);
             adamM[idx] = z;
             adamV[idx] = z;
-            uint baseT = idx * uint(SP_TEX_FLOATS);
-            for (uint k = 0u; k < uint(SP_TEX_FLOATS); ++k) {
-                texParams[baseT + k] = seedTex[k];
-                texM[baseT + k] = 0.0f;
-                texV[baseT + k] = 0.0f;
-            }
+            // v8.3: surfel textures removed; texParams / texM / texV are 1-surfel placeholders (not written).
+            (void)texParams; (void)texM; (void)texV; (void)seedTex;
         }
     }
 }
@@ -676,6 +688,11 @@ kernel void carve_floaters(device GaussianParams* params      [[buffer(0)]],
     if (i >= cp.numGaussians) return;
     GaussianParams g = params[i];
     if (sm_sigmoid(g.posOpacity.w) < 0.05f) return;
+    if (cp.ownerFilter != 0u) {
+        if (!(g.scaleOwner.w >= 0.0f)) return;
+        uint owner = uint(g.scaleOwner.w + 0.5f) >> SP_LEVEL_BITS;
+        if (owner < cp.ownerMin || owner > cp.ownerMax) return;
+    }
     float sigma = exp(max(g.scaleOwner.x, max(g.scaleOwner.y, g.scaleOwner.z)));
     float3 p = float3(g.posOpacity.x, g.posOpacity.y, g.posOpacity.z);
     int W = int(cp.size.x), H = int(cp.size.y);
@@ -700,6 +717,7 @@ kernel void carve_floaters(device GaussianParams* params      [[buffer(0)]],
         float margin = max(cp.marginAbs, cp.marginRel * lo) + 2.0f * sigma;
         if (pc.z < lo - margin) violations += 1u;
         else if (pc.z <= hi + margin) support += 1u;
+        else if (cp.ownerFilter != 0u && pc.z < hi + cp.behindBand) violations += 1u;
     }
     if (violations >= cp.minViolations && float(violations) > cp.supportRatio * float(support)) {
         g.posOpacity.w = -30.0f;
@@ -755,6 +773,7 @@ kernel void compact_scatter(device const GaussianParams* srcP [[buffer(0)]],
                             device float* dstTexP             [[buffer(12)]],
                             device float* dstTexM             [[buffer(13)]],
                             device float* dstTexV             [[buffer(14)]],
+                            constant uint& shFloats           [[buffer(15)]],
                             uint i [[thread_position_in_grid]])
 {
     if (i >= count) return;
@@ -763,12 +782,12 @@ kernel void compact_scatter(device const GaussianParams* srcP [[buffer(0)]],
     dstP[d] = srcP[i];
     dstM[d] = srcM[i];
     dstV[d] = srcV[i];
-    uint sb = i * uint(SP_TEX_FLOATS);
-    uint db = d * uint(SP_TEX_FLOATS);
-    for (uint k = 0u; k < uint(SP_TEX_FLOATS); ++k) {
-        dstTexP[db + k] = srcTexP[sb + k];
-        dstTexM[db + k] = srcTexM[sb + k];
-        dstTexV[db + k] = srcTexV[sb + k];
+    // v8.3: surfel textures removed; the texture bindings are 1-surfel placeholders (not copied).
+    // v9 experiment: with shFloats > 0 they carry the degree-1 SH colour (+ moments), moved with the Gaussian.
+    for (uint k = 0u; k < shFloats; ++k) {
+        dstTexP[d * shFloats + k] = srcTexP[i * shFloats + k];
+        dstTexM[d * shFloats + k] = srcTexM[i * shFloats + k];
+        dstTexV[d * shFloats + k] = srcTexV[i * shFloats + k];
     }
 }
 
@@ -983,12 +1002,7 @@ kernel void detail_seeds(device const float4* renderColor        [[buffer(0)]],
             z.color = float4(0.0f);
             adamM[idx] = z;
             adamV[idx] = z;
-            uint baseT = idx * uint(SP_TEX_FLOATS);
-            for (uint k = 0u; k < uint(SP_TEX_FLOATS); ++k) {
-                texParams[baseT + k] = 0.0f;
-                texM[baseT + k] = 0.0f;
-                texV[baseT + k] = 0.0f;
-            }
+            (void)texParams; (void)texM; (void)texV;   // v8.3: placeholders, not written
         }
     }
 }
