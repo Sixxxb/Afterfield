@@ -10,9 +10,10 @@ Scripts that turn one exported scan (Settings → record dataset → export) plu
    ```
    Numbers are train-view (every exported frame is a keyframe). For held-out views use `--holdout-every N` on a full replay.
 2. `slider.py dump eval.txt frames/ 2.5` → wipe slider (camera left, 3DGS right), then `ffmpeg -framerate 30 -i frames/s%04d.jpg slider.mp4`.
-3. `cmp.py dump eval.txt frames/` → side-by-side frames with per-view PSNR / SSIM.
-4. `traj.py <export dir> trajectory.png` → top-down Gaussians + ARKit raw vs. refined poses (needs matplotlib).
-5. Launch cut, keynote style:
+3. `grid.py docs/compare dump eval.txt` → `media/camera-vs-3dgs-grid.jpg` (2×2 static split) and the image pairs for the draggable page `docs/compare/index.html`. Pick the views in `V`.
+4. `cmp.py dump eval.txt frames/` → side-by-side frames with per-view PSNR / SSIM.
+5. `traj.py <export dir> trajectory.png` → top-down Gaussians + ARKit raw vs. refined poses (needs matplotlib).
+6. Launch cut, keynote style:
    ```sh
    python3 Tools/democut/music.py raw.wav && ffmpeg -ss 1.2 -i raw.wav -af afade=t=in:d=0.3 -t 78.6 music.wav   # 100 BPM synth, bars on 1.2 + 2.4k s
    python3 Tools/democut/compose.py 16x9 recording.mp4 slider.mp4 music.wav launch-16x9.mp4   # app icon read from SplatSLAM/Assets.xcassets
