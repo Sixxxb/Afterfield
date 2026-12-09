@@ -23,11 +23,12 @@ https://github.com/user-attachments/assets/cecc2435-432f-4f9a-93a4-6c896832b834
 
 <table>
 <tr>
-<td width="42%" align="center"><img src="media/camera-vs-3dgs.gif" width="100%" alt="滑窗对比：左边是 iPhone 相机画面，右边是同一位姿下的 Afterfield 3DGS 渲染"></td>
+<td width="46%" align="center"><a href="https://sixxxb.github.io/Afterfield/compare/"><img src="media/camera-vs-3dgs-grid.jpg" width="100%" alt="同一次扫描的四个视角：每条分割线左边是 iPhone 相机，右边是同一位姿下的 Afterfield 3DGS 渲染"></a><br><sub><a href="https://sixxxb.github.io/Afterfield/compare/"><b>自己拖动滑块对比 →</b></a></sub></td>
 <td>
 
-**滑窗左侧：** iPhone 相机画面。<br>
-**右侧：** 同一位姿下渲染出的高斯地图。
+**分割线左侧：** iPhone 相机画面。<br>
+**右侧：** 同一位姿下渲染出的高斯地图。<br>
+书桌、书架和衣柜，全部来自同一次扫描。
 
 宿舍书桌的一次手持扫描，一镜到底：
 
@@ -36,7 +37,7 @@ https://github.com/user-attachments/assets/cecc2435-432f-4f9a-93a4-6c896832b834
 - 对比相机画面 PSNR **23.2 dB** / SSIM **0.83**
 - 渲染深度与 LiDAR 相差 **2.5 cm** 以内
 
-[原分辨率 MP4](media/camera-vs-3dgs.mp4) · [逐关键帧日志](media/eval-dorm-scan.txt)
+[可拖动对比页](https://sixxxb.github.io/Afterfield/compare/) · [动态滑窗视频](media/camera-vs-3dgs.mp4) · [逐关键帧日志](media/eval-dorm-scan.txt)
 
 </td>
 </tr>
@@ -65,8 +66,8 @@ https://github.com/user-attachments/assets/cecc2435-432f-4f9a-93a4-6c896832b834
 | 位姿 | 优化后 vs. 原始 ARKit：中位数 **12 mm / 0.57°** |
 
 <p align="center">
-  <img src="media/real-vs-render.jpg" width="49%" alt="相机关键帧与同一位姿下的 3DGS 渲染">
-  <img src="media/trajectory-topdown.png" width="49%" alt="高斯地图俯视图，叠加 ARKit 与优化后的轨迹">
+  <img src="media/camera-vs-3dgs.gif" width="36%" alt="遍历所有关键帧的滑窗：左边相机，右边 3DGS">
+  <img src="media/trajectory-topdown.png" width="62%" alt="高斯地图俯视图，叠加 ARKit 与优化后的轨迹">
 </p>
 
 ### 回环与位姿优化

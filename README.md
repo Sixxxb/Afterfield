@@ -23,11 +23,12 @@ https://github.com/user-attachments/assets/cecc2435-432f-4f9a-93a4-6c896832b834
 
 <table>
 <tr>
-<td width="42%" align="center"><img src="media/camera-vs-3dgs.gif" width="100%" alt="Wipe slider: iPhone camera on the left, Afterfield 3DGS render on the right, same pose"></td>
+<td width="46%" align="center"><a href="https://sixxxb.github.io/Afterfield/compare/"><img src="media/camera-vs-3dgs-grid.jpg" width="100%" alt="Four views of one scan: iPhone camera left of each divider, Afterfield 3DGS render right, same pose"></a><br><sub><a href="https://sixxxb.github.io/Afterfield/compare/"><b>Drag the sliders yourself →</b></a></sub></td>
 <td>
 
-**Left of the slider:** the iPhone camera.<br>
-**Right:** the Gaussian map rendered from the same pose.
+**Left of each divider:** the iPhone camera.<br>
+**Right:** the Gaussian map rendered from the same pose.<br>
+Desk, shelves and wardrobe, all from one scan.
 
 One handheld scan of a dorm desk, recorded in one take:
 
@@ -36,7 +37,7 @@ One handheld scan of a dorm desk, recorded in one take:
 - PSNR **23.2 dB** / SSIM **0.83** against the camera frames
 - rendered depth within **2.5 cm** of LiDAR
 
-[Full-resolution MP4](media/camera-vs-3dgs.mp4) · [per-keyframe log](media/eval-dorm-scan.txt)
+[Interactive comparison](https://sixxxb.github.io/Afterfield/compare/) · [animated slider](media/camera-vs-3dgs.mp4) · [per-keyframe log](media/eval-dorm-scan.txt)
 
 </td>
 </tr>
@@ -65,8 +66,8 @@ All numbers come from real captures on an iPhone 17 Pro. Logs and the scripts th
 | Pose | Refined vs. raw ARKit: median **12 mm / 0.57°** |
 
 <p align="center">
-  <img src="media/real-vs-render.jpg" width="49%" alt="Camera keyframe next to the 3DGS render from the same pose">
-  <img src="media/trajectory-topdown.png" width="49%" alt="Top-down view of the Gaussian map with ARKit and refined trajectories">
+  <img src="media/camera-vs-3dgs.gif" width="36%" alt="Wipe slider through every keyframe: camera left, 3DGS right">
+  <img src="media/trajectory-topdown.png" width="62%" alt="Top-down view of the Gaussian map with ARKit and refined trajectories">
 </p>
 
 ### Loop closure and pose refinement

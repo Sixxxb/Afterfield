@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Afterfield: camera vs. 3DGS</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0d1117; color: #e6edf3; font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  header { max-width: 920px; margin: 0 auto; padding: 32px 20px 8px; }
+  h1 { margin: 0 0 4px; font-size: 26px; letter-spacing: .02em; }
+  h1 span { color: #b7f34a; }
+  p { margin: 4px 0; color: #9da7b3; }
+  a { color: #b7f34a; }
+  main { max-width: 920px; margin: 0 auto; padding: 16px 20px 40px; display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+  figure { margin: 0; }
+  .cmp { position: relative; aspect-ratio: 3 / 4; overflow: hidden; border-radius: 10px; background: #000; cursor: ew-resize; touch-action: none; user-select: none; }
+  .cmp img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+  .cmp .cam { clip-path: inset(0 calc(100% - var(--x)) 0 0); }
+  .bar { position: absolute; top: 0; bottom: 0; left: var(--x); width: 2px; margin-left: -1px; background: #fff; pointer-events: none; }
+  .knob { position: absolute; top: 50%; left: var(--x); width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; background: #fff; pointer-events: none; display: grid; place-items: center; color: #111; font-size: 13px; font-weight: 700; }
+  .tag { position: absolute; top: 10px; padding: 3px 9px; border-radius: 7px; background: rgba(0,0,0,.65); font-size: 13px; font-weight: 600; pointer-events: none; }
+  .tag.l { left: 10px; } .tag.r { right: 10px; }
+  figcaption { margin-top: 6px; color: #9da7b3; font-size: 14px; }
+  figcaption b { color: #e6edf3; }
+  footer { max-width: 920px; margin: 0 auto; padding: 0 20px 40px; color: #6e7781; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>AFTERFIELD</span> · camera vs. 3DGS</h1>
+  <p>Drag across any image. Left of the line: the iPhone camera keyframe. Right: the Gaussian map rendered from the same pose.</p>
+  <p>One 58 s handheld scan, 188,866 Gaussians trained on the phone while scanning. PSNR is per view at 960×720 (training views). <a href="https://github.com/Sixxxb/Afterfield">Back to the repo</a></p>
+</header>
+<main id="grid"></main>
+<footer>Renders: exported map re-rendered with the CPU twin (Tools/sim). Made with Tools/democut/grid.py.</footer>
+<script>
+const views = [
+  ["kf47", "Desk", 23.5],
+  ["kf40", "Upper shelf", 26.2],
+  ["kf03", "Left shelf", 22.5],
+  ["kf24", "Wardrobe", 25.7],
+];
+const grid = document.getElementById("grid");
+for (const [id, name, psnr] of views) {
+  const fig = document.createElement("figure");
+  fig.innerHTML = `
+    <div class="cmp" style="--x:50%" role="slider" aria-label="${name}: camera vs 3DGS" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50" tabindex="0">
+      <img src="${id}-3dgs.jpg" alt="${name}, Afterfield 3DGS render">
+      <img class="cam" src="${id}-camera.jpg" alt="${name}, iPhone camera">
+      <div class="bar"></div><div class="knob">◂▸</div>
+      <span class="tag l">iPhone camera</span><span class="tag r">Afterfield 3DGS</span>
+    </div>
+    <figcaption><b>${name}</b> · PSNR ${psnr.toFixed(1)} dB</figcaption>`;
+  grid.appendChild(fig);
+  const el = fig.querySelector(".cmp");
+  const set = v => { v = Math.max(0, Math.min(100, v)); el.style.setProperty("--x", v + "%"); el.setAttribute("aria-valuenow", Math.round(v)); };
+  const at = e => { const r = el.getBoundingClientRect(); set((e.clientX - r.left) / r.width * 100); };
+  let down = false;
+  el.addEventListener("pointerdown", e => { down = true; el.setPointerCapture(e.pointerId); at(e); });
+  el.addEventListener("pointermove", e => { if (down || e.pointerType === "mouse") at(e); });
+  el.addEventListener("pointerup", () => { down = false; });
+  el.addEventListener("keydown", e => {
+    const v = parseFloat(el.style.getPropertyValue("--x"));
+    if (e.key === "ArrowLeft") set(v - 5); else if (e.key === "ArrowRight") set(v + 5);
+  });
+}
+</script>
+</body>
+</html>
