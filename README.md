@@ -1,3 +1,7 @@
+
+
+https://github.com/user-attachments/assets/dae93087-018f-4dad-a199-45d784394971
+
 <div align="center">
 
 <img src="media/icon.png" width="96" alt="Afterfield app icon">
@@ -19,7 +23,7 @@ Tracking, online training and rendering all run on the phone. Nothing goes to a 
 
 <!-- Launch video: replace the poster below with a GitHub video attachment (drag media/afterfield-keynote-16x9.mp4 into the web editor) to play it inline. -->
 
-https://github.com/user-attachments/assets/7e29ca6e-1978-4e1f-a5b1-7f39d7707e10
+https://github.com/user-attachments/assets/6a07c512-50b0-4753-a7f1-d9df3095c893
 
 <a href="media/afterfield-keynote-16x9.mp4"><img src="media/launch-poster.jpg" width="720" alt="Afterfield launch video: click to play"></a>
 
